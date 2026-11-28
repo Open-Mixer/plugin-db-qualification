@@ -841,7 +841,7 @@ lists (section 9, ruling 1).
 
 ### 3.6 `user_version`
 
-`PRAGMA user_version = 2` for this schema, set by the writer as the last statement of a build. The rule:
+`PRAGMA user_version = 4` for this schema (2, 3 and 4 below; 4 is section 3.8), set by the writer as the last statement of a build. The rule:
 
 - There is ONE version, `PQDB_SCHEMA_VERSION` (2). It is written in two places, the header line of
   `schema/qualification.sql` (`user_version 2`), which the writer reads, and `pqdb.h`, which the reader compiles; a
@@ -972,6 +972,49 @@ and no key changes. After that commit:
 - `tools/check-records.py`, the repository's gate on the text, refuses the same, so no record of the old form can be
   added to `records/` again;
 - the list of every record is in the order above.
+
+### 3.8 The scheme of a file's digest (user_version 4)
+
+**The ruling** (owner, 2026-11-28): a pin hashes what the loader maps, so a rebuild that changes only the debug info
+keeps the pin and the qualification. plugin-db defines the digest (its README, "The digest of a file"; `pin.h`
+`phd_pin_fd_digest`): `elf-load/1` for an ELF file (the `PT_LOAD` segments, framed, with the section header fields and
+the GNU build id read as zeros), `file/1` (all its bytes) for every other file. Every digest the store held before is
+`file/1`, an ELF file's too: plugin-hostd, plugin-qualify and the records digested whole files.
+
+**The column.** `record_file` and `no_figures_file` gain `scheme TEXT NOT NULL CHECK (scheme IN ('elf-load/1',
+'file/1'))`: the scheme its `sha256` was taken in. A scheme is a name of plugin-db's `pin.h`
+(`PHD_PIN_FILE_SCHEME_ELF_LOAD`, `PHD_PIN_FILE_SCHEME_FILE`), as `layout_scheme` holds `omx-layout/1`, and no domain
+word. The key (`plugin.sha256`, section 3.7) stays the binary entry's `sha256`, in that entry's scheme. A match
+(section 3.7) compares an entry with the installed file's digest IN THE ENTRY'S SCHEME: `phd_pin_fd_digest` for
+`elf-load/1`, `phd_pin_fd_digest_file` for `file/1`; the reader hands the scheme beside each entry.
+
+**3 to 4** (`schema/migrations/3-to-4.sql` and the runner's rehash, one transaction, section 3.6):
+
+1. the SQL step: every row of `record_file` and `no_figures_file` of version 3 is `file/1` (the runner added the
+   column, NULL; the step sets it);
+2. the rehash, the runner's, in C (`pqdb.c`; the writer's Python runner calls the same code through
+   `plugin-qualification-db migrate <layer>`, so the two never differ): for each record of the layer, its INSTALLED
+   ROOT is looked for as plugin-qualify-sync finds an item's (section 3.7): for a `.clap`, the first directory of
+   `CLAP_PATH`, else `~/.clap`, `/usr/lib/clap`, `/usr/lib64/clap`, `/usr/local/lib/clap`, that holds `binary_path`;
+   for an LV2 plugin, the first bundle (a directory of `LV2_PATH`, else `~/.lv2`, `/usr/local/lib/lv2`, `/usr/lib/lv2`,
+   `/usr/lib64/lv2`, its bundles in byte order of their names) that holds every path of the record's list. When a
+   root holds every entry and every entry's `file/1` digest of the installed file is the stored `sha256`, the files
+   are the very ones the record was measured on: each ELF entry's `sha256` becomes the file's `elf-load/1` digest and
+   its scheme `elf-load/1`, each other entry stays `file/1`, and the key becomes the binary entry's new digest (the
+   record's plugin row, or a row of that key, format and uri, which every record of those files then shares);
+3. a record whose files are ABSENT (no root holds them all) or DIFFERENT (a digest that is not the stored one) is kept
+   as it was: every entry `file/1`, the key unchanged. It is never measured again by the migration and never dropped:
+   it holds for the very bytes it was measured on, and for no rebuild of them, until a qualification of those files
+   writes `elf-load/1`. The rehash names on stderr how many records it rehashed and how many it kept.
+
+A layer at 4 is not touched again (section 3.6). The base database is built new at every release from `records/`,
+whose digests are the measuring machine's whole files: every base entry is `file/1` until the records are written
+again by a qualification, which is the measuring machine's and not the build's.
+
+**The writer.** A record put at 4 states each entry's scheme (`binary.files[].scheme`, `file/1` when absent, as every
+record of today); plugin-qualify writes `elf-load/1` for an ELF file from the release of the change that switches its
+own digest (owed by plugin-qualify: its `fileSha256`, `digestFiles` and `hostd-pin-files.ts` take the whole file
+today).
 
 ## 4. Merge semantics
 

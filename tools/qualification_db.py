@@ -64,12 +64,21 @@ def schema_version(schema=None):
 ABSENT = object()
 
 
+# the schemes of a file's digest (spec section 3.8; plugin-db's pin.h PHD_PIN_FILE_SCHEME_*): every digest of a record
+# that names none, and of a quick check's files, is the whole file's
+FILE_SCHEME_WHOLE = "file/1"
+FILE_SCHEME_ELF_LOAD = "elf-load/1"
+
+
 class Leaf:
     """`nullable`: a JSON null is a value (stored as NULL, exported as null), as the measured and adjusted verdicts of a
     history block are; any other leaf is absent when NULL."""
 
-    def __init__(self, table, col, kind="text", req=False, nullable=False):
+    def __init__(self, table, col, kind="text", req=False, nullable=False, default=None):
         self.table, self.col, self.kind, self.req, self.nullable = table, col, kind, req, nullable
+        # `default`: the column's DDL default; a record that leaves the field out is stored at it, and a row at it is
+        # exported without the field, so a record of before (binary.files[] with no scheme: file/1) reads back as it was
+        self.default = default
 
 
 class Present:
@@ -228,7 +237,9 @@ def _record():
         "binary": Obj({
             "path": L(r, "binary_path"),
             "sha256": L("plugin", "sha256"),
-            "files": Arr("record_file", Obj({"path": L("record_file", "path"), "sha256": L("record_file", "sha256")}), always=True),
+            "files": Arr("record_file", Obj({"path": L("record_file", "path"), "sha256": L("record_file", "sha256"),
+                                             # the scheme sha256 was taken in (spec section 3.8), file/1 when left out
+                                             "scheme": Leaf("record_file", "scheme", default=FILE_SCHEME_WHOLE)}), always=True),
             "layout": Obj({"scheme": L(r, "layout_scheme"), "sha256": L(r, "layout_sha256")}),
             "unpinnable": Present(r, "unpinnable"),
         }, req=True),
@@ -1129,7 +1140,8 @@ def put_no_figures(*, scope, format, uri, host, reason, files, at, contract_dir,
             cur.execute("INSERT INTO no_figures (format, uri, host, reason, at) VALUES (?, ?, ?, ?, ?)", (format, uri, host, reason, at))
             nf = cur.lastrowid
             for o, (fp, sha) in enumerate(files):
-                cur.execute("INSERT INTO no_figures_file (nf_id, ord, path, sha256) VALUES (?, ?, ?, ?)", (nf, o, fp, sha))
+                cur.execute("INSERT INTO no_figures_file (nf_id, ord, path, sha256, scheme) VALUES (?, ?, ?, ?, ?)",
+                            (nf, o, fp, sha, FILE_SCHEME_WHOLE))
         except sqlite3.IntegrityError as e:
             raise Refusal("schema-refused", f"no_figures: {e}") from e
 
@@ -1238,8 +1250,8 @@ class Exporter:
             return ABSENT
         if isinstance(node, Leaf):
             val = scope[node.table][node.col]
-            if val is None:
-                return None if node.nullable else ABSENT
+            if val is None or (node.default is not None and val == node.default):
+                return None if val is None and node.nullable else ABSENT
             if node.kind == "bool":
                 return bool(val)
             if node.kind == "real":

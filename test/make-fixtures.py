@@ -197,7 +197,7 @@ def build(path, layer, records, version=VERSION, adapter_code_override=None, fil
         if r["offered"]:
             c.execute("INSERT INTO tier_offered VALUES (?, 0, 'isolated')", (rid,))
         for o, (path, digest) in enumerate(r["files"]):
-            c.execute("INSERT INTO record_file VALUES (?, ?, ?, ?)", (rid, o, path, digest))
+            c.execute("INSERT INTO record_file (record_id, ord, path, sha256) VALUES (?, ?, ?, ?)", (rid, o, path, digest))
         c.execute("UPDATE record SET layout_scheme = ?, layout_sha256 = ?, unpinnable = ?, tested_version = ? WHERE record_id = ?",
                   (*r["layout"], r["unpinnable"], r["tested"], rid))
         c.execute("INSERT INTO verdict VALUES (?, 0, 'omx-clap-host', ?, ?, 1, 'isolated', 'run', NULL)",

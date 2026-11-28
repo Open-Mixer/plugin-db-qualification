@@ -35,6 +35,9 @@ BuildRequires: python3
 BuildRequires: gcc make pkgconfig binutils
 BuildRequires: sqlite-devel >= 3.37.0
 BuildRequires: libomx-domain-devel
+# <plugin-db/pin.h>: the rehash of a user layer from 3 to 4 (spec section 3.8)
+BuildRequires: plugin-db-devel
+BuildRequires: pkgconfig(libcrypto)
 # tools/records-db.py: the base database, its words checked against the owners' domains at the releases that publish them
 BuildRequires: python3-jsonschema
 # qualification and machine are plugin-hostd's domains, probe plugin-hostd-protocol's

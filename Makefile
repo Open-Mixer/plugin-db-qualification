@@ -23,6 +23,9 @@ SQLITE_CFLAGS ?= $(shell pkg-config --cflags sqlite3)
 SQLITE_LIBS   ?= $(shell pkg-config --libs sqlite3)
 DOMAIN_CFLAGS ?= $(shell pkg-config --cflags libomx-domain)
 DOMAIN_LIBS   ?= $(shell pkg-config --libs libomx-domain)
+# <plugin-db/pin.h>: the digest of a file, which the migration from 3 to 4 rehashes installed files with (spec 3.8)
+PIN_CFLAGS    ?= $(shell pkg-config --cflags plugin-db)
+PIN_LIBS      ?= $(shell pkg-config --libs libcrypto)
 # the contract directory libomx-domain was built for: omx_domain_open() reads it, and the scope tests redirect it
 CONTRACTDIR   ?= $(shell pkg-config --variable=contractdir libomx-domain)
 VERSION  ?= $(shell sed -n '1s/^[^(]*(\([^)]*\)).*/\1/p' debian/changelog)
@@ -40,17 +43,18 @@ $(BUILD):
 
 # the DDL and the migration of a user layer, as C strings: the reader migrates a user layer with the same files the writer
 # runs (spec section 3.6), and links no file of the schema package
-MIGRATION := schema/migrations/1-to-3.sql schema/migrations/2-to-3.sql
+MIGRATION := schema/migrations/1-to-4.sql schema/migrations/2-to-4.sql schema/migrations/3-to-4.sql
 $(BUILD)/pqdb_sql.h: schema/qualification.sql $(MIGRATION) | $(BUILD)
 	{ printf 'static const char PQDB_DDL[] =\n'; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' schema/qualification.sql; \
-	  printf ';\nstatic const char PQDB_MIGRATION_1_TO_3[] =\n'; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' schema/migrations/1-to-3.sql; \
-	  printf ';\nstatic const char PQDB_MIGRATION_2_TO_3[] =\n'; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' schema/migrations/2-to-3.sql; \
+	  printf ';\nstatic const char PQDB_MIGRATION_1_TO_4[] =\n'; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' schema/migrations/1-to-4.sql; \
+	  printf ';\nstatic const char PQDB_MIGRATION_2_TO_4[] =\n'; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' schema/migrations/2-to-4.sql; \
+	  printf ';\nstatic const char PQDB_MIGRATION_3_TO_4[] =\n'; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' schema/migrations/3-to-4.sql; \
 	  printf ';\n'; } > $@.tmp && mv $@.tmp $@
 
 # only pqdb_* is exported: src/pqdb.map names it and hides the rest
 $(BUILD)/$(SONAME): src/pqdb.c src/pqdb_record.c src/pqdb_record.h src/pqdb.map include/plugin-qualification-db/pqdb.h $(BUILD)/pqdb_sql.h | $(BUILD)
-	$(CC) $(WARN) $(CFLAGS) $(CPPFLAGS) -fPIC $(INC) -I$(BUILD) $(SQLITE_CFLAGS) $(DOMAIN_CFLAGS) -shared \
-	  -Wl,-soname,$(SONAME) -Wl,--version-script=src/pqdb.map $(LDFLAGS) src/pqdb.c src/pqdb_record.c -o $@ $(SQLITE_LIBS) $(DOMAIN_LIBS)
+	$(CC) $(WARN) $(CFLAGS) $(CPPFLAGS) -fPIC $(INC) -I$(BUILD) $(PIN_CFLAGS) $(SQLITE_CFLAGS) $(DOMAIN_CFLAGS) -shared \
+	  -Wl,-soname,$(SONAME) -Wl,--version-script=src/pqdb.map $(LDFLAGS) src/pqdb.c src/pqdb_record.c -o $@ $(SQLITE_LIBS) $(DOMAIN_LIBS) $(PIN_LIBS)
 	ln -sf $(SONAME) $(BUILD)/libplugin-qualification-db.so
 
 $(BUILD)/plugin-qualification-db: src/plugin-qualification-db.c $(BUILD)/$(SONAME)
@@ -87,10 +91,13 @@ $(BUILD)/test_reader: test/test_reader.c $(BUILD)/$(SONAME)
 	$(CC) $(WARN) $(CFLAGS) $(INC) $(SQLITE_CFLAGS) $(LDFLAGS) test/test_reader.c -o $@ \
 	  -L$(BUILD) -lplugin-qualification-db -Wl,-rpath,'$$ORIGIN' $(SQLITE_LIBS)
 
+$(BUILD)/pin_digest: test/pin_digest.c | $(BUILD)
+	$(CC) $(WARN) $(CFLAGS) $(PIN_CFLAGS) $(LDFLAGS) test/pin_digest.c -o $@ $(PIN_LIBS)
+
 $(BUILD)/shim.so: test/shim.c | $(BUILD)
 	$(CC) -Wall -Wextra -O1 -fPIC -shared test/shim.c -o $@ -ldl
 
-check: $(BUILD)/test_reader $(BUILD)/plugin-qualification-db $(BUILD)/shim.so
+check: $(BUILD)/test_reader $(BUILD)/plugin-qualification-db $(BUILD)/shim.so $(BUILD)/pin_digest
 	rm -rf $(BUILD)/fixtures
 	python3 test/make-fixtures.py $(BUILD)/fixtures
 	$(BUILD)/test_reader $(BUILD)/fixtures test/fixtures
@@ -100,6 +107,7 @@ check: $(BUILD)/test_reader $(BUILD)/plugin-qualification-db $(BUILD)/shim.so
 	sh test/test_no_copy.sh src
 	sh test/test_pool_round_trip.sh $(BUILD)/test_reader $(CONTRACTDIR)
 	sh test/test_no_figures.sh $(BUILD)/test_reader $(CONTRACTDIR)
+	sh test/test_rehash.sh $(BUILD)/test_reader $(CONTRACTDIR) $(BUILD)/pin_digest
 	sh test/test_nm.sh $(BUILD)/$(SONAME)
 	sh test/test_cxx.sh $(BUILD)
 	PQDB_TEST_CONTRACTDIR=$(CONTRACTDIR) sh test/test_command.sh $(BUILD)/plugin-qualification-db $(BUILD)/fixtures test/fixtures $(abspath $(BUILD)/shim.so)

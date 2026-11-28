@@ -78,7 +78,7 @@ as every other domain: the writer refuses a hosting word the domain does not hol
 version. The reader checks the hosting columns against it as every other column (the spec's hosting exception has ended).
 
 The contract directory is the one omx-contract installs. The writer takes `--contract-dir`, then `OMX_CONTRACT_PATH`,
-then the `contractdir` of `libomx-domain.pc`.
+then the `contractdir` of `omx-contract-domain.pc`.
 
 ## Writing the user layer
 
@@ -95,7 +95,7 @@ spec: `path-absolute`, `binary-not-in-files`, `key-not-the-binary`, `files-unord
 ## Building
 
 The reader is built with `make` and tested with `make check`. It needs a C compiler, `sqlite3` 3.37.0 or later (the first with
-`STRICT` tables) and `libomx-domain` from omx-contract, found by `pkg-config`. `make install DESTDIR=... PREFIX=/usr`
+`STRICT` tables) and `omx-contract-domain` from omx-contract, found by `pkg-config`. `make install DESTDIR=... PREFIX=/usr`
 installs the library, the command, the header, the `.pc`, the DDL and the writer.
 
 The base is built by `tools/records-db.py --records records --out qualification.sqlite --contract-dir <dir>`. The

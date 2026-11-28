@@ -7,7 +7,7 @@
 #include "pqdb_record.h"
 #include "pqdb_sql.h"   /* PQDB_DDL and the migrations, generated from schema/ by the Makefile */
 
-#include <omxcontract/omx_domain.h>
+#include <omx_domain.h>
 #include <sqlite3.h>
 
 #include <ctype.h>

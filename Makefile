@@ -21,10 +21,10 @@ MANDIR   ?= $(DATADIR)/man
 DESTDIR  ?=
 SQLITE_CFLAGS ?= $(shell pkg-config --cflags sqlite3)
 SQLITE_LIBS   ?= $(shell pkg-config --libs sqlite3)
-DOMAIN_CFLAGS ?= $(shell pkg-config --cflags libomx-domain)
-DOMAIN_LIBS   ?= $(shell pkg-config --libs libomx-domain)
+DOMAIN_CFLAGS ?= $(shell pkg-config --cflags omx-contract-domain)
+DOMAIN_LIBS   ?= $(shell pkg-config --libs omx-contract-domain)
 # the contract directory libomx-domain was built for: omx_domain_open() reads it, and the scope tests redirect it
-CONTRACTDIR   ?= $(shell pkg-config --variable=contractdir libomx-domain)
+CONTRACTDIR   ?= $(shell pkg-config --variable=contractdir omx-contract-domain)
 VERSION  ?= $(shell sed -n '1s/^[^(]*(\([^)]*\)).*/\1/p' debian/changelog)
 
 SONAME  := libplugin-qualification-db.so.0

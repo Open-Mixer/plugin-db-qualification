@@ -134,7 +134,7 @@ done > records.files
 # the base database of the same sets, beside them: its words are checked against the contract directory's domains
 # (the contract packages of BuildRequires) and its commit is BUILT_FROM's (git archive substituted it)
 classes=$(python3 tools/sets.py list rpm %{_target_cpu} | cut -d' ' -f1 | sort -u | sed 's/^/--class /')
-python3 tools/records-db.py --records records $classes --contract-dir "$(pkg-config --variable=contractdir libomx-domain)" \
+python3 tools/records-db.py --records records $classes --contract-dir "$(pkg-config --variable=contractdir omx-contract-domain)" \
     --built-from-file BUILT_FROM --out %{buildroot}%{qual_dir}/qualification.sqlite
 echo "%{qual_dir}/qualification.sqlite" >> records.files
 %make_install PREFIX=%{_prefix} LIBDIR=%{_libdir}

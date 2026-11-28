@@ -10,7 +10,7 @@ repository's qualification store spec, section 6.1). It is the sync's writer: th
 A refusal prints `plugin-qualification-db-write: refused: <name>: <file>: <path>: <why>` on standard error, writes
 nothing and exits 1; a usage error exits 2; success prints nothing and exits 0. --root, --contract-dir and --schema
 are for tests and for a caller with places of its own: the contract directory otherwise comes from OMX_CONTRACT_PATH,
-then from the contractdir of libomx-domain.pc.
+then from the contractdir of omx-contract-domain.pc.
 """
 import argparse
 import json
@@ -33,7 +33,7 @@ def contract_dir(flag):
     if os.environ.get("OMX_CONTRACT_PATH"):
         return os.environ["OMX_CONTRACT_PATH"]
     try:
-        out = subprocess.run(["pkg-config", "--variable=contractdir", "libomx-domain"], capture_output=True, text=True, check=True)
+        out = subprocess.run(["pkg-config", "--variable=contractdir", "omx-contract-domain"], capture_output=True, text=True, check=True)
     except (OSError, subprocess.CalledProcessError):
         return None
     return out.stdout.strip() or None

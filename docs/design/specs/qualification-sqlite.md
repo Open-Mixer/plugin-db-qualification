@@ -992,8 +992,7 @@ word. The key (`plugin.sha256`, section 3.7) stays the binary entry's `sha256`, 
 
 1. the SQL step: every row of `record_file` and `no_figures_file` of version 3 is `file/1` (the runner added the
    column, NULL; the step sets it);
-2. the rehash, the runner's, in C (`pqdb.c`; the writer's Python runner calls the same code through
-   `plugin-qualification-db migrate <layer>`, so the two never differ): for each record of the layer, its INSTALLED
+2. the rehash, the reader's runner's, in C (`pqdb.c`, on `pqdb_open`): for each record of the layer, its INSTALLED
    ROOT is looked for as plugin-qualify-sync finds an item's (section 3.7): for a `.clap`, the first directory of
    `CLAP_PATH`, else `~/.clap`, `/usr/lib/clap`, `/usr/lib64/clap`, `/usr/local/lib/clap`, that holds `binary_path`;
    for an LV2 plugin, the first bundle (a directory of `LV2_PATH`, else `~/.lv2`, `/usr/local/lib/lv2`, `/usr/lib/lv2`,
@@ -1006,6 +1005,11 @@ word. The key (`plugin.sha256`, section 3.7) stays the binary entry's `sha256`, 
    as it was: every entry `file/1`, the key unchanged. It is never measured again by the migration and never dropped:
    it holds for the very bytes it was measured on, and for no rebuild of them, until a qualification of those files
    writes `elf-load/1`. The rehash names on stderr how many records it rehashed and how many it kept.
+
+The writer's Python runner (`tools/qualification_db.py migrate`) runs the SQL step alone and no rehash: a layer the
+writer takes to 4 first keeps every record `file/1`, which is never wrong (a `file/1` entry holds for the very bytes it
+was measured on) and only keeps an unchanged rebuild from matching. OWED: the writer takes a layer below 4 to 4
+through the reader's runner, so the two never differ.
 
 A layer at 4 is not touched again (section 3.6). The base database is built new at every release from `records/`,
 whose digests are the measuring machine's whole files: every base entry is `file/1` until the records are written

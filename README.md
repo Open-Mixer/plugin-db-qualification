@@ -1,9 +1,9 @@
-# plugin-db-qualification
+# plugin-qualification-db
 
 The qualification layer of plugin-db. It holds what plugin-qualify measured about plugins, as a SQLite store, and the
 tools that read and write it.
 
-[plugin-qualify](https://github.com/Open-Mixer/plugin-qualify) measures every LV2 and CLAP plugin of a machine before
+[plugin-qualify](https://github.com/Open-Mixer/plugin-qualification) measures every LV2 and CLAP plugin of a machine before
 the machine hosts it. That takes hours on a small board. A machine of the same class with the same plugin files does
 not need to measure again. This repository ships the records of the qualification runs, so `plugin-qualify-sync` can
 take a plugin from them and measure only what they do not hold.
@@ -16,7 +16,7 @@ These binary packages come from this source. The names are the Debian ones; the 
 
 | package | what it ships |
 | --- | --- |
-| `plugin-qualification-records` | The base layer: `/usr/share/omx/qualification/qualification.sqlite`. It is built from `records/` when the package is built, one per architecture. It also installs the records as files, until the consumers have switched to the store. |
+| `plugin-qualification-db-base` | The base layer: `/usr/share/omx/qualification/qualification.sqlite`. It is built from `records/` when the package is built, one per architecture. It also installs the records as files, until the consumers have switched to the store. |
 | `libplugin-qualification-db0` | The reader library, `libplugin-qualification-db.so.0`. It reads the base layer and a user layer and merges them. |
 | `libplugin-qualification-db-dev` (RPM: `-devel`) | The header, the `.so` link and `plugin-qualification-db.pc`. The `.pc` variable `schema` names the DDL. |
 | `plugin-qualification-db` | The command. `plugin-qualification-db query --json` prints results; `check` opens both layers and the words they hold. |

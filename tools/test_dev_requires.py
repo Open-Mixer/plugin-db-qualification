@@ -57,7 +57,7 @@ def entry(rel, name):
 
 
 def rpm_dev_requires():
-    spec = read("packaging/plugin-qualification-records.spec")
+    spec = read("packaging/plugin-qualification-db-base.spec")
     i = spec.index("%package -n libplugin-qualification-db-devel")
     j = spec.index("%description -n libplugin-qualification-db-devel")
     return [l.strip()[len("Requires:"):].strip() for l in spec[i:j].splitlines()
@@ -87,7 +87,7 @@ class DevRequires(unittest.TestCase):
         """An OpenMixer module is not typed (rpm generates pkgconfig(<module>) from the .pc); a third-party one carries
         the BuildRequires floor."""
         req = rpm_dev_requires()
-        breq = [l.split(":", 1)[1].strip() for l in read("packaging/plugin-qualification-records.spec").splitlines()
+        breq = [l.split(":", 1)[1].strip() for l in read("packaging/plugin-qualification-db-base.spec").splitlines()
                 if l.startswith("BuildRequires:")]
         for mod in pc_modules():
             pkg = DEV[mod][1]

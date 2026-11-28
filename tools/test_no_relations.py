@@ -17,7 +17,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-OLD_NAMES = re.compile(r"(plugin-db-qualification|omx-qualification)-(x86-64|rpi5)\b")
+OLD_NAMES = re.compile(r"(plugin-qualification-db|omx-qualification)-(x86-64|rpi5)\b")
 DEB_FIELDS = ("Provides", "Replaces", "Breaks", "Conflicts")
 RPM_FIELDS = ("Provides", "Obsoletes", "Conflicts")
 
@@ -38,12 +38,12 @@ class NoRelations(unittest.TestCase):
         self.assertEqual(found, [])
 
     def test_the_spec_has_no_relation_line(self):
-        found = [l for l in read("packaging", "plugin-qualification-records.spec").split("\n")
+        found = [l for l in read("packaging", "plugin-qualification-db-base.spec").split("\n")
                  if re.match(rf"({'|'.join(RPM_FIELDS)}):", l)]
         self.assertEqual(found, [])
 
     def test_no_old_per_set_name_is_named_in_the_packaging(self):
-        for path in (("debian", "control"), ("packaging", "plugin-qualification-records.spec")):
+        for path in (("debian", "control"), ("packaging", "plugin-qualification-db-base.spec")):
             self.assertIsNone(OLD_NAMES.search(read(*path)), "/".join(path))
 
     def test_debian_rules_writes_no_substvar(self):

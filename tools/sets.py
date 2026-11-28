@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
-"""The records package, plugin-qualification-records, per architecture (beside the reader's three packages): which sets each architecture carries,
+"""The records package, plugin-qualification-db-base, per architecture (beside the reader's three packages): which sets each architecture carries,
 and which architectures a tag releases. The workflows,
 debian/rules and the spec read all of it from here.
 
@@ -39,7 +39,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PACKAGE = "plugin-qualification-records"
+PACKAGE = "plugin-qualification-db-base"
 # The source package's binary packages, exactly (this repository's qualification store spec, section 7): the records
 # package, which this tool builds the sets of, and the reader's library, its development files and its command, the DDL
 # (plugin-qualification-db-schema) and the layer writer (plugin-qualification-db-write). A package, or a

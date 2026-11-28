@@ -23,14 +23,14 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 # the version and release the spec carries today: a build at them changes nothing the test does not expect
-with open(os.path.join(ROOT, "packaging", "plugin-qualification-records.spec")) as _f:
+with open(os.path.join(ROOT, "packaging", "plugin-qualification-db-base.spec")) as _f:
     _spec = _f.read().splitlines()
 VERSION = next(l.split()[1] for l in _spec if l.startswith("Version:"))
 RELEASE = next(l.split()[1].split("%")[0] for l in _spec if l.startswith("Release:"))
 DATA = os.path.join(HERE, "testdata")
 RUN = os.path.join(DATA, "run")
 CELLS = {"48000-512": "48000/512", "96000-256": "96000/256"}
-SPEC = ("packaging", "plugin-qualification-records.spec")
+SPEC = ("packaging", "plugin-qualification-db-base.spec")
 
 spec = importlib.util.spec_from_file_location("check_records", os.path.join(HERE, "check-records.py"))
 check = importlib.util.module_from_spec(spec)
@@ -150,7 +150,7 @@ class BuildPackage(unittest.TestCase):
         if shutil.which("rpmspec"):
             names = subprocess.run(["rpmspec", "-q", "--target", "x86_64", "--qf", "%{name}\n", os.path.join(self.tree, *SPEC)],
                                    capture_output=True, text=True, check=True).stdout.split()
-            self.assertEqual(names, ["plugin-qualification-records", "libplugin-qualification-db",
+            self.assertEqual(names, ["plugin-qualification-db-base", "libplugin-qualification-db",
                                      "libplugin-qualification-db-devel", "plugin-qualification-db",
                                      "plugin-qualification-db-schema", "plugin-qualification-db-write"])
 
@@ -173,7 +173,7 @@ class BuildPackage(unittest.TestCase):
         r = self.build("--from-run", RUN, "--set", "fedora44", "--host-class", "x86-64", version="0.2.0",
                        release="2026120101")
         self.assertIn("\nVersion: 0.2.0\nRelease: 2026120101%{?dist}\n", self.spec_text())
-        self.assertTrue(self.read("debian", "changelog").startswith("plugin-db-qualification (0.2.0) unstable"))
+        self.assertTrue(self.read("debian", "changelog").startswith("plugin-qualification-db (0.2.0) unstable"))
         self.assertIn("debian/changelog: the top entry now names 0.2.0", r.stderr)
         self.assertEqual(sets.problems(self.tree), [])
 

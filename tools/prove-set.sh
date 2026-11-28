@@ -36,7 +36,7 @@
 # prefixes every system path (the tests).
 set -euo pipefail
 
-pkg=plugin-qualification-records
+pkg=plugin-qualification-db-base
 step=$1 kind=$2
 r=${PROVE_ROOT:-}
 

@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
-"""tools/sets.py: the one package, plugin-qualification-records, per architecture, held to packaging/arch-classes,
+"""tools/sets.py: the one package, plugin-qualification-db-base, per architecture, held to packaging/arch-classes,
 packaging/release-arches, debian/, the spec and records/; debian/rules' install step per architecture;
 the workflows' outputs; and the install-and-sync proof (tools/prove-set.sh), installed once and run once per set.
 
@@ -48,7 +48,7 @@ def tearDownModule():
     os.environ.pop("OMX_CONTRACT_PATH", None)
     _DOMAIN.pop().cleanup()
 
-PKG = "plugin-qualification-records"
+PKG = "plugin-qualification-db-base"
 # the reader's packages beside the records package (this repository's qualification store spec, section 7)
 DEB_NAMES = [PKG, "libplugin-qualification-db0", "libplugin-qualification-db-dev", "plugin-qualification-db",
              "plugin-qualification-db-schema", "plugin-qualification-db-write"]

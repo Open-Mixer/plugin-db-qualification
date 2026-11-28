@@ -182,7 +182,7 @@ class LeftOut(unittest.TestCase):
         self.write("provenance.json", {"schema": check.PROVENANCE_SCHEMA, "set": name, "hostClass": "x86-64",
                                        "package": {"name": f"plugin-db-qualification-x86-64-{name}"},
                                        "hostProfile": "omx-clap-host", "settings": {"host_class": "x86-64", "clap_extra": "/usr/lib64/clap"},
-                                       "sources": {f"plugin-db-qualification tools/fedora44 (Job), records branch records/fedora44/{name}": "0" * 40},
+                                       "sources": {f"plugin-qualification-db tools/fedora44 (Job), records branch records/fedora44/{name}": "0" * 40},
                                        **(prov or {})})
         with open(os.path.join(self.set, "a.probe.json"), "wb") as f:
             f.write(probe)
@@ -215,7 +215,7 @@ class LeftOut(unittest.TestCase):
         self.assert_refused("a dry run")
 
     def test_a_dry_run_records_branch(self):
-        self.make("t", prov={"sources": {"plugin-db-qualification tools/fedora44 (Job), records branch records/fedora44/dry-rt-dry-1": "0" * 40}})
+        self.make("t", prov={"sources": {"plugin-qualification-db tools/fedora44 (Job), records branch records/fedora44/dry-rt-dry-1": "0" * 40}})
         self.assert_refused("a dry run")
 
     def test_a_dry_run_plugin_path_in_the_settings(self):

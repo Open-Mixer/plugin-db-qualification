@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
 #
-# The RPM side of the records: one package, plugin-qualification-records, per architecture, the same package the
+# The RPM side of the records: one package, plugin-qualification-db-base, per architecture, the same package the
 # Debian side builds from debian/. It carries every set of the machine classes packaging/arch-classes gives its
 # architecture, at /usr/share/omx/qualification/<class>/<set>/; plugin-qualify-sync chooses the set of the machine's
 # class and cell. A set is per machine class, per sample rate and per quantum (fedora44-48000-512). The version is
@@ -20,12 +20,15 @@
 %global debug_package %{nil}
 %global qual_dir %{_datadir}/omx/qualification
 
-Name: plugin-qualification-records
+Name: plugin-qualification-db-base
 Version: 0.1.4
 Release: 2026112802%{?dist}
 Summary: The qualification layer of plugin-db: records of OpenMixer plugin sets
+# renamed from plugin-qualification-records (owner 2026-11-28): this upgrade path is for one release; it goes in the next one
+Obsoletes: plugin-qualification-records < %{version}-%{release}
+Provides: plugin-qualification-records = %{version}-%{release}
 License: GPL-3.0-or-later
-URL: https://github.com/Open-Mixer/plugin-db-qualification
+URL: https://github.com/Open-Mixer/plugin-qualification-db
 Source0: %{name}-%{version}.tar.gz
 ExclusiveArch: x86_64 aarch64
 
@@ -71,7 +74,7 @@ Requires: sqlite-libs >= 3.37.0
 
 %description -n libplugin-qualification-db
 The C library that reads the qualification store: the base database of
-plugin-qualification-records and a user layer, merged by whole record, with
+plugin-qualification-db-base and a user layer, merged by whole record, with
 every word column checked against the contract domains that own its words.
 It reads figures at start-up, never in a real-time path.
 

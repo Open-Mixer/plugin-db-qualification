@@ -854,7 +854,7 @@ class Packaging(unittest.TestCase):
         """omx-clap-core installs the hosting words as its domain hosting (<contractdir>/hosting/), shipped as
         omx-clap-contract; the package's name before it is named nowhere."""
         control = self.read("debian", "control").split("\n\n")[0].replace("\n ", " ")
-        spec = self.read("packaging", "plugin-qualification-records.spec")
+        spec = self.read("packaging", "plugin-qualification-db-base.spec")
         self.assertRegex(control, r"(?m)omx-clap-contract(,|$)")
         self.assertRegex(spec, r"(?m)^BuildRequires: omx-clap-contract$")
         self.assertNotIn("omx-clap-core-contract", control)
@@ -866,18 +866,18 @@ class Packaging(unittest.TestCase):
         control = self.read("debian", "control").split("\n\n")[0].replace("\n ", " ")
         deps = re.search(r"^Build-Depends: (.*)$", control, re.M).group(1)
         self.assertEqual(sorted(set(re.findall(r"(?m)([a-z0-9-]+-contract)(?:,|$)", deps))), list(self.CONTRACTS))
-        spec = self.read("packaging", "plugin-qualification-records.spec")
+        spec = self.read("packaging", "plugin-qualification-db-base.spec")
         self.assertEqual(sorted(set(re.findall(r"(?m)^BuildRequires: ([a-z0-9-]+-contract)$", spec))), list(self.CONTRACTS))
 
     def test_rpm_build_requires_name_the_contract_packages_with_no_version(self):
-        spec = self.read("packaging", "plugin-qualification-records.spec")
+        spec = self.read("packaging", "plugin-qualification-db-base.spec")
         self.assertIn("BuildRequires: python3-jsonschema", spec)
         for pkg in self.CONTRACTS:
             self.assertRegex(spec, rf"(?m)^BuildRequires: {pkg}$", pkg)
         self.assertNotRegex(spec, r"(?m)^BuildRequires: (?!sqlite-devel >= 3\.37\.0$).*[<>=]")
 
     def test_both_builds_generate_the_database_into_the_package(self):
-        rules, spec = self.read("debian", "rules"), self.read("packaging", "plugin-qualification-records.spec")
+        rules, spec = self.read("debian", "rules"), self.read("packaging", "plugin-qualification-db-base.spec")
         for text in (rules, spec):
             self.assertIn("tools/records-db.py", text)
             self.assertIn("--built-from-file BUILT_FROM", text)

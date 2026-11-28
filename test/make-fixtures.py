@@ -171,7 +171,7 @@ def build(path, layer, records, version=VERSION, adapter_code_override=None, fil
             if skey not in sets:
                 sets[skey] = len(sets) + 1
                 c.execute("INSERT INTO record_set VALUES (?, ?, ?, 'plugin-qualify.provenance/1', ?, "
-                          "'omx-clap-host', ?, '2026-11-19', 'plugin-qualification-records', '1')",
+                          "'omx-clap-host', ?, '2026-11-19', 'plugin-qualification-db-base', '1')",
                           (sets[skey], r["cls"], r["set"], r["tier"], r["measured"]))
             set_id = sets[skey]
         pkg = r["pkg"] or (None,) * 6

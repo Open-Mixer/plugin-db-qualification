@@ -282,6 +282,19 @@ class LatencyAndRules(Layer):
         self.assertEqual(cm.exception.name, "word-unknown")
         self.assertIn("adapter.host", str(cm.exception))
 
+    def test_a_file_scheme_is_one_of_pin_h_and_another_is_refused_by_name(self):
+        """spec 3.8: the DDL holds a scheme's shape only (no word list), so the writer is what refuses a scheme pin.h
+        does not name"""
+        rec, offer, cls = first_record(LV2, lambda r: r.get("binary", {}).get("files"))
+        rec["binary"]["files"][0]["scheme"] = q.FILE_SCHEME_ELF_LOAD
+        self.put(rec, offer=offer, cls=cls)
+        self.assertIn((q.FILE_SCHEME_ELF_LOAD,), self.rows("SELECT scheme FROM record_file"))
+        rec["binary"]["files"][0]["scheme"] = "md5/1"
+        with self.assertRaises(q.Refusal) as cm:
+            self.put(rec, offer=offer, cls=cls)
+        self.assertEqual(cm.exception.name, "file-scheme-unknown")
+        self.assertIn("files[0].scheme", str(cm.exception))
+
 
 class FieldAudit(Layer):
     """The seven fields today's records carry that the first writer refused (spec section 3.5): plugin.name, the pool step's

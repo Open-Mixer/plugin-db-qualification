@@ -141,7 +141,7 @@ CREATE TABLE record_file (                 -- binary.files[]: the per-file list 
   ord       INTEGER NOT NULL,              -- the list's order: ascending by path, bytewise (section 3.7)
   path      TEXT NOT NULL CHECK (length(path) > 0 AND path NOT GLOB '/*' AND substr(path, -1) <> '/' AND instr(path, '//') = 0 AND instr('/' || path || '/', '/./') = 0 AND instr('/' || path || '/', '/../') = 0),   -- relative to the item's root, as the pin names it (section 3.7)
   sha256    TEXT NOT NULL CHECK (length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
-  scheme    TEXT NOT NULL DEFAULT 'file/1' CHECK (scheme IN ('elf-load/1', 'file/1')),   -- the scheme sha256 was taken in (section 3.8)
+  scheme    TEXT NOT NULL DEFAULT 'file/1' CHECK (scheme GLOB '[a-z]*/[0-9]*' AND scheme NOT GLOB '*[^a-z0-9/-]*' AND scheme NOT GLOB '*/*/*'),   -- the scheme sha256 was taken in (section 3.8)
   PRIMARY KEY (record_id, ord),
   UNIQUE (record_id, path)
 ) STRICT;
@@ -462,7 +462,7 @@ CREATE TABLE no_figures_file (             -- the files the check was about, as 
   ord     INTEGER NOT NULL,
   path    TEXT NOT NULL CHECK (length(path) > 0 AND path NOT GLOB '/*' AND substr(path, -1) <> '/' AND instr(path, '//') = 0 AND instr('/' || path || '/', '/./') = 0 AND instr('/' || path || '/', '/../') = 0),
   sha256  TEXT NOT NULL CHECK (length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
-  scheme  TEXT NOT NULL DEFAULT 'file/1' CHECK (scheme IN ('elf-load/1', 'file/1')),   -- the scheme sha256 was taken in (section 3.8)
+  scheme  TEXT NOT NULL DEFAULT 'file/1' CHECK (scheme GLOB '[a-z]*/[0-9]*' AND scheme NOT GLOB '*[^a-z0-9/-]*' AND scheme NOT GLOB '*/*/*'),   -- the scheme sha256 was taken in (section 3.8)
   PRIMARY KEY (nf_id, ord),
   UNIQUE (nf_id, path)
 ) STRICT;

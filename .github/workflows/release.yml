@@ -90,8 +90,7 @@ jobs:
       # Debian is trixie only (owner ruling 2026-11-28); ZynthianOS Vangelis is trixie
       suite-matrix: '["trixie"]'
       arch-matrix: ${{ needs.plan.outputs.deb-arches }}
-      # the cycle with plugin-hostd, as the rpm job below says
-      bootstrap: ${{ github.ref == 'refs/heads/devel' && 'Open-Mixer/plugin-hostd@05fbbb58abafd89964099dd86b13ff621ab7c2dd:plugin-hostd-contract' || '' }}
+      # the cycle with plugin-hostd, as the rpm job below says: no bootstrap, the wave's channel serves plugin-hostd-contract
     secrets: inherit
 
   # The arm64 package installed where it is used: arm64 Debian trixie with plugin-qualify from the channel and
@@ -177,10 +176,10 @@ jobs:
       channel-deps: true
       # the real build cycle with plugin-hostd: plugin-hostd builds on this reader,
       # and the base database's words are checked against plugin-hostd's domains (BuildRequires plugin-hostd-contract).
-      # On a merge to devel the staging channel has no plugin-hostd of the wave yet, so the data package alone is built
-      # from the wave's plugin-hostd head (Open-Mixer/.github#230) and never released; plugin-hostd's own release
-      # replaces it. A tag builds on the channel's plugin-hostd-contract.
-      bootstrap: ${{ github.ref == 'refs/heads/devel' && 'Open-Mixer/plugin-hostd@05fbbb58abafd89964099dd86b13ff621ab7c2dd:plugin-hostd-contract' || '' }}
+      # The wave cuts the cycle by its order: plugin-hostd's line publishes plugin-hostd-contract into the wave's devel
+      # channel before this repository's line, and a merge to devel reads that channel (devel-channel above). No
+      # bootstrap: a bootstrap of a pinned plugin-hostd commit installed that commit's plugin-hostd-contract (0.22.0,
+      # @commandline) over the wave's 0.22.5, whose qualification domain 0.1.2 the records' words need.
     secrets: inherit
 
   # The x86_64 RPM installed where it is used, each set in turn, in each Fedora cell check-matrix names, with plugin-qualify and the

@@ -981,10 +981,12 @@ keeps the pin and the qualification. plugin-db defines the digest (its README, "
 the GNU build id read as zeros), `file/1` (all its bytes) for every other file. Every digest the store held before is
 `file/1`, an ELF file's too: plugin-hostd, plugin-qualify and the records digested whole files.
 
-**The column.** `record_file` and `no_figures_file` gain `scheme TEXT NOT NULL CHECK (scheme IN ('elf-load/1',
-'file/1'))`: the scheme its `sha256` was taken in. A scheme is a name of plugin-db's `pin.h`
-(`PHD_PIN_FILE_SCHEME_ELF_LOAD`, `PHD_PIN_FILE_SCHEME_FILE`), as `layout_scheme` holds `omx-layout/1`, and no domain
-word. The key (`plugin.sha256`, section 3.7) stays the binary entry's `sha256`, in that entry's scheme. A match
+**The column.** `record_file` and `no_figures_file` gain `scheme TEXT NOT NULL DEFAULT 'file/1'`: the scheme its
+`sha256` was taken in. A scheme is a name of plugin-db's `pin.h` (`PHD_PIN_FILE_SCHEME_ELF_LOAD`,
+`PHD_PIN_FILE_SCHEME_FILE`), as `layout_scheme` holds `omx-layout/1`, and no domain word (a word holds no slash). The DDL
+holds no word list (section 3.4): its CHECK is the shape of a scheme, a lower-case name, a slash, a version
+(`scheme GLOB '[a-z]*/[0-9]*' AND scheme NOT GLOB '*[^a-z0-9/-]*' AND scheme NOT GLOB '*/*/*'`), and the writer refuses
+a scheme that is not one of `pin.h`'s by name, `file-scheme-unknown`, as it refuses an unknown word. The key (`plugin.sha256`, section 3.7) stays the binary entry's `sha256`, in that entry's scheme. A match
 (section 3.7) compares an entry with the installed file's digest IN THE ENTRY'S SCHEME: `phd_pin_fd_digest` for
 `elf-load/1`, `phd_pin_fd_digest_file` for `file/1`; the reader hands the scheme beside each entry.
 

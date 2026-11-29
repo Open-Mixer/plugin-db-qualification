@@ -745,7 +745,10 @@ class Migration(unittest.TestCase):
         self.open_it()
         after = self.counts()
         self.assertEqual(after.pop("cell_voice_point"), 0)
-        self.assertEqual(after.pop("word_check"), before.pop("word_check") + 4)   # the four items 2 reads that 1 did not
+        self.assertEqual(after.pop("no_figures"), 0)        # 3's tables, created empty
+        self.assertEqual(after.pop("no_figures_file"), 0)
+        # the four items 2 reads that 1 did not, and the three of 3's no_figures word columns
+        self.assertEqual(after.pop("word_check"), before.pop("word_check") + 4 + 3)
         self.assertEqual(after, before)
         before = self.counts(self.db + ".user_version-1")
         self.assertEqual(self.dump()[0], q.schema_version())

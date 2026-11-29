@@ -1294,7 +1294,7 @@ int  pqdb_verdicts(const pqdb *db, const pqdb_result *r, int (*each)(const char 
 
 The owner ruled on 2026-11-28 that plugin-hostd reads every plugin's pin and verdict straight from this store, and that
 the pin file plugin-qualify-sync wrote (`/var/lib/omx/qualified.pins`) goes (plugin-hostd's
-`docs/design/specs/2026-11-28-pins-from-the-store.md`). The store already holds every fact the pin takes (section 3.7:
+spec of that day, the pins from the store). The store already holds every fact the pin takes (section 3.7:
 the list, the layout, `unpinnable`; the verdicts, their reasons and the run's steps), so the schema does not change and
 nothing is migrated. The reader gains two functions:
 

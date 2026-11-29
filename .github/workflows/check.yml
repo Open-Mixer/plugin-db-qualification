@@ -108,9 +108,10 @@ jobs:
       # make check puts records through the writer (python3-jsonschema) and reads the owners' domains from the installed
       # contract directory, as the spec's %check does: qualification and machine are plugin-hostd's, probe
       # plugin-hostd-protocol's, plugin-db plugin-db's, hosting omx-clap's (the BuildRequires of
-      # packaging/plugin-qualification-records.spec)
-      - name: Install the contract loader and the owners' domains
-        run: dnf install -y --setopt=install_weak_deps=False libomx-domain-devel plugin-hostd-contract plugin-hostd-protocol-contract plugin-db-contract omx-clap-contract
+      # packaging/plugin-qualification-records.spec); the reader's rehash of a user layer from 3 to 4 digests files with
+      # plugin-db's <plugin-db/pin.h> (plugin-db-devel) over libcrypto (openssl-devel), as the spec's BuildRequires say
+      - name: Install the contract loader, the owners' domains and pin.h
+        run: dnf install -y --setopt=install_weak_deps=False libomx-domain-devel plugin-hostd-contract plugin-hostd-protocol-contract plugin-db-contract omx-clap-contract plugin-db-devel openssl-devel
       - uses: actions/checkout@v4
       # an ordinary run builds against the channel: refuse an omx package from the staging channel
       - name: Every omx package comes from the channel

@@ -38,4 +38,10 @@ INSERT OR IGNORE INTO v1_word_check (tbl, col, domain, item) VALUES
   ('reason_param', 'word', 'qualification', 'QUALIFICATION_MEASUREMENT_UNMEASURED_REASONS'),
   ('cost_entry', 'voices_basis', 'qualification', 'QUALIFICATION_MEASUREMENT_VOICE_BASES');
 
+-- the items 3's table no_figures reads (its word columns' rows, as the writer's checker writes them)
+INSERT OR IGNORE INTO v1_word_check (tbl, col, domain, item) VALUES
+  ('no_figures', 'format', 'plugin-db', 'PLUGIN_DB_ADDRESS_FORMATS'),
+  ('no_figures', 'host', 'qualification', 'QUALIFICATION_HOST_PROFILES'),
+  ('no_figures', 'reason', 'qualification', 'QUALIFICATION_NO_FIGURES_REASONS');
+
 -- the words renamed from 1 to 2, one UPDATE a word: none (see the header)

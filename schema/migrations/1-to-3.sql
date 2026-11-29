@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
--- The qualification store from user_version 1 to 2 (this repository's qualification store spec, section 3.6).
+-- The qualification store from user_version 1 to 3 (this repository's qualification store spec, section 3.6): the step
+-- from 1 to 2, below, and 3's two new tables (no_figures, no_figures_file), which the DDL creates empty.
 --
 -- user_version 1 is every layer the dated writers wrote: the DDL of v2026112401, and the later dated builds, which
 -- added cell_voice_point, record.adapter_content, .adapter_loaded, .adapter_refused, cost_entry.voices_basis,
@@ -36,5 +37,11 @@ INSERT OR IGNORE INTO v1_word_check (tbl, col, domain, item) VALUES
   ('adapter_param', 'word', 'qualification', 'QUALIFICATION_MEASUREMENT_UNMEASURED_REASONS'),
   ('reason_param', 'word', 'qualification', 'QUALIFICATION_MEASUREMENT_UNMEASURED_REASONS'),
   ('cost_entry', 'voices_basis', 'qualification', 'QUALIFICATION_MEASUREMENT_VOICE_BASES');
+
+-- the items 3's table no_figures reads (its word columns' rows, as the writer's checker writes them)
+INSERT OR IGNORE INTO v1_word_check (tbl, col, domain, item) VALUES
+  ('no_figures', 'format', 'plugin-db', 'PLUGIN_DB_ADDRESS_FORMATS'),
+  ('no_figures', 'host', 'qualification', 'QUALIFICATION_HOST_PROFILES'),
+  ('no_figures', 'reason', 'qualification', 'QUALIFICATION_NO_FIGURES_REASONS');
 
 -- the words renamed from 1 to 2, one UPDATE a word: none (see the header)

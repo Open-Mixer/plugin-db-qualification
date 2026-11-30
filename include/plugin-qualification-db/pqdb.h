@@ -32,6 +32,14 @@ typedef struct { const char *code; char message[256]; } pqdb_error;  /* names th
 int  pqdb_open(pqdb_scope scope, pqdb **out, pqdb_error *err);
 /* TEST AND COMMAND ONLY: the base, the user layer (NULL: none) and the contract directory, given (NULL: the installed one). */
 int  pqdb_open_at(const char *base, const char *user, const char *contract_dir, pqdb **out, pqdb_error *err);
+/* TEST AND COMMAND ONLY: where the rehash of a layer from 3 to 4 looks for a record's installed files (spec section 3.8):
+   the home a leading ~ stands for, and the CLAP and LV2 search paths, each ':'-separated. A NULL field (or search NULL)
+   is the default: the home of getpwuid(geteuid()), the format's default path. The library reads no environment: the
+   command and the tests read HOME, CLAP_PATH and LV2_PATH and pass them here. */
+typedef struct { const char *home, *clap_path, *lv2_path; } pqdb_search;
+/* TEST AND COMMAND ONLY: pqdb_open_at, the rehash searching `search` */
+int  pqdb_open_at_search(const char *base, const char *user, const char *contract_dir, const pqdb_search *search,
+                         pqdb **out, pqdb_error *err);
 /* 1 when the open found no base file: the base layer is empty (the store has no base records until the records migration
    ships), and every answer is the user layer's alone. Only ENOENT is absent: a base that exists and cannot be used is a refusal. */
 int  pqdb_base_absent(const pqdb *db);

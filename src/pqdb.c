@@ -498,13 +498,19 @@ static int digest_at(const char *root, const char *name, int whole, char hex[PHD
     return rc;
 }
 
-/* the search path of a format, as plugin-qualify-sync searches it (section 3.8): $CLAP_PATH or $LV2_PATH, else the defaults,
- * a leading ~ the home; into `dirs`, ':'-separated */
-static void search_path(const char *format, char *dirs, size_t size)
+/* the search path of a format, as plugin-qualify-sync searches it (section 3.8): the caller's CLAP or LV2 path
+ * (pqdb_open_at_search), else the defaults, a leading ~ the caller's home, else getpwuid(geteuid())'s; into `dirs`,
+ * ':'-separated. No environment: the command reads it and passes it */
+static void search_path(const pqdb_search *search, const char *format, char *dirs, size_t size)
 {
-    const char *home = getenv("HOME"), *env = getenv(strcmp(format, "clap") ? "LV2_PATH" : "CLAP_PATH");
+    const char *home = search ? search->home : NULL;
+    const char *env = search ? (strcmp(format, "clap") ? search->lv2_path : search->clap_path) : NULL;
     const char *def = strcmp(format, "clap") ? "~/.lv2:/usr/local/lib/lv2:/usr/lib/lv2:/usr/lib64/lv2"
                                              : "~/.clap:/usr/lib/clap:/usr/lib64/clap:/usr/local/lib/clap";
+    if (!home || !*home) {
+        struct passwd *pw = getpwuid(geteuid());
+        home = pw && pw->pw_dir && *pw->pw_dir ? pw->pw_dir : NULL;
+    }
     const char *p = env && *env ? env : def;
     size_t n = 0;
     for (; *p && n + 1 < size; p++) {
@@ -540,10 +546,10 @@ static int by_name(const void *a, const void *b)
 /* the installed root of a record's files: for a .clap the first directory of the search path holding `binary`, for an
  * LV2 plugin the first bundle of it (its bundles in byte order of their names) holding every file of `fl`; and those
  * files the very ones (every whole digest the stored one). 1 with the root in `out`, 0 when none */
-static int installed_root(const char *format, const char *binary, const file_list *fl, char *out, size_t size)
+static int installed_root(const pqdb_search *search, const char *format, const char *binary, const file_list *fl, char *out, size_t size)
 {
     char dirs[8192], *save = NULL, *dir;
-    search_path(format, dirs, sizeof dirs);
+    search_path(search, format, dirs, sizeof dirs);
     for (dir = strtok_r(dirs, ":", &save); dir; dir = strtok_r(NULL, ":", &save)) {
         if (!strcmp(format, "clap")) {
             char hex[PHD_SHA256_HEX_LEN + 1];
@@ -585,7 +591,7 @@ static int installed_root(const char *format, const char *binary, const file_lis
 /* every record of the v1_ tables whose files are installed and are the ones it was measured on: each ELF entry's
  * sha256 its elf-load/1 digest and its scheme elf-load/1, the key the binary entry's new digest; every other record kept
  * file/1, as the step left it. The counts on stderr. Runs inside the migration's transaction */
-static int rehash(sqlite3 *db, const char *path, pqdb_error *err)
+static int rehash(sqlite3 *db, const char *path, const pqdb_search *search, pqdb_error *err)
 {
     sqlite3_stmt *rs = NULL, *fs = NULL;
     int st = S_OK, rehashed = 0, kept = 0;
@@ -613,7 +619,7 @@ static int rehash(sqlite3 *db, const char *path, pqdb_error *err)
             snprintf(fl->sha[fl->n], sizeof fl->sha[0], "%s", (const char *)sqlite3_column_text(fs, 1));
             fl->n++;
         }
-        if (!fl->n || !binary || !format || !installed_root(format, binary, fl, root, sizeof root)) {
+        if (!fl->n || !binary || !format || !installed_root(search, format, binary, fl, root, sizeof root)) {
             free(fl);
             kept++;
             continue;
@@ -670,7 +676,7 @@ out:
  * given the columns of the new T it lacks, the step run over the v1_ tables, the DDL run, every row copied column by
  * column, the v1_ tables dropped, and the foreign keys, the store and every word checked against the installed domains
  * before COMMIT; any failure rolls back and leaves the layer as it was */
-static int migrate_user(const char *path, int from, const char *cdir, pqdb_error *err)
+static int migrate_user(const char *path, int from, const char *cdir, const pqdb_search *search, pqdb_error *err)
 {
     const char *step = PQDB_SCHEMA_VERSION != 4 ? NULL : from == 1 ? PQDB_MIGRATION_1_TO_4 : from == 2 ? PQDB_MIGRATION_2_TO_4
                      : from == 3 ? PQDB_MIGRATION_3_TO_4 : NULL;
@@ -767,7 +773,7 @@ static int migrate_user(const char *path, int from, const char *cdir, pqdb_error
     }
     if ((st = exec_sql(db, step, path, "the migration's step", err)) != S_OK)
         goto rollback;
-    if ((st = rehash(db, path, err)) != S_OK)
+    if ((st = rehash(db, path, search, err)) != S_OK)
         goto rollback;
     for (int i = 0; i < old.n; i++) {
         char *q;
@@ -914,7 +920,8 @@ static int read_groupable(pqdb *db, const char *cdir, pqdb_error *err)
 }
 
 /* ---- open ---- */
-static int open_internal(const char *base, const char *user, const char *cdir, pqdb **out, pqdb_error *err)
+static int open_internal(const char *base, const char *user, const char *cdir, const pqdb_search *search, pqdb **out,
+                         pqdb_error *err)
 {
     pqdb *db;
     int vb = 0, vu = 0, st, e, have_base;
@@ -945,7 +952,7 @@ static int open_internal(const char *base, const char *user, const char *cdir, p
             if (vu > 0 && vu < PQDB_SCHEMA_VERSION) {   /* an older user layer is migrated, then opened again */
                 sqlite3_close(db->user);
                 db->user = NULL;
-                if ((st = migrate_user(user, vu, cdir, err)) != S_OK ||
+                if ((st = migrate_user(user, vu, cdir, search, err)) != S_OK ||
                     (st = open_layer(user, 1, &db->user, &vu, err)) != S_OK)
                     goto bad;
                 stamps_of(db, db->seen);   /* the migration is this open's own write, not a change */
@@ -994,7 +1001,13 @@ bad:
 
 int pqdb_open_at(const char *base, const char *user, const char *contract_dir, pqdb **out, pqdb_error *err)
 {
-    return open_internal(base, user, contract_dir, out, err);
+    return open_internal(base, user, contract_dir, NULL, out, err);
+}
+
+int pqdb_open_at_search(const char *base, const char *user, const char *contract_dir, const pqdb_search *search,
+                        pqdb **out, pqdb_error *err)
+{
+    return open_internal(base, user, contract_dir, search, out, err);
 }
 
 int pqdb_open(pqdb_scope scope, pqdb **out, pqdb_error *err)
@@ -1011,7 +1024,7 @@ int pqdb_open(pqdb_scope scope, pqdb **out, pqdb_error *err)
     } else if (scope != PQDB_SCOPE_SYSTEM) {
         return fail(err, S_UNREADABLE, "unknown scope %d", (int)scope);
     }
-    return open_internal(BASE_PATH, user, NULL, out, err);
+    return open_internal(BASE_PATH, user, NULL, NULL, out, err);
 }
 
 int pqdb_base_absent(const pqdb *db)

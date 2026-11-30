@@ -74,7 +74,7 @@ class Rewrite(unittest.TestCase):
         self.recs = os.path.join(self.tmp, "records")
         self.clap = self.fixture("x86-64", "fedora44-48000-512", 4)
         self.nolist = self.add_without_list()
-        self.lv2 = self.fixture("rpi5", "zynthian-vangelis", None, lv2=True)
+        self.lv2 = self.fixture("rpi5", "zynthian-vangelis-grid-48000-256", None, lv2=True)
 
     def add_without_list(self):
         """One CLAP record whose probe ended without the host extensions list (a crashed or timed-out probe)."""
@@ -208,7 +208,7 @@ class Format2(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.recs = os.path.join(self.tmp, "records")
         # both text forms of a record: x86-64 writes indent 1, rpi5 indent 2 with JavaScript's numbers
-        self.sets = [self.copy("x86-64", "fedora44-48000-512", 3), self.copy("rpi5", "zynthian-vangelis", 3)]
+        self.sets = [self.copy("x86-64", "fedora44-48000-512", 3), self.copy("rpi5", "zynthian-vangelis-grid-48000-256", 3)]
 
     def copy(self, c, s, n):
         """n records of a set with a timed cost, at probe format 1 as the device wrote them: records/ holds them re-cut
@@ -360,9 +360,10 @@ class Corpus(unittest.TestCase):
                     if b["path"].startswith("/") or "hostExtensions" in rec:
                         bad.append(f"{c}/{s}/{f}")
         self.assertEqual(bad[:3], [], f"{len(bad)} records are not in the form")
-        # the migration's sets (9262 CLAP, 3691 LV2), the 22 reference sets (19,228, 5170), fedora44-192000-128 (88, 32)
-        # and the Raspberry Pi re-measure (0, 4)
-        self.assertEqual((clap, lv2), (9262 + 19228 + 88, 3691 + 5170 + 32 + 4))
+        # the migration's sets but the rpi5 one (8740 CLAP, 2350 LV2), the 22 reference sets (19,228, 5170),
+        # fedora44-192000-128 (88, 32), the Raspberry Pi re-measure (0, 4), and the rpi5 measurement of 2026-11-06 one set
+        # per cell (1305, 4019: its 522 and 1341 records split, four LV2 record cells retired beside the re-measure)
+        self.assertEqual((clap, lv2), (8740 + 19228 + 88 + 1305, 2350 + 5170 + 32 + 4 + 4019))
 
     def test_every_key_is_the_sha256_of_its_binary_entry_and_every_list_is_in_byte_order(self):
         for c, s in sets():

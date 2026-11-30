@@ -115,11 +115,13 @@ class ReferenceSets(unittest.TestCase):
 
     def test_the_raspberry_pi_re_measure(self):
         """Ruling 2026-11-20: samplv1 and drumkv1, measured again on the Raspberry Pi 5 on 2026-11-08
-        (records/rpi5/20261109), are sets of their own, one per cell, tier hardware, beside zynthian-vangelis, which
-        stays as it is; at their cells the newer set claims (the store spec, section 4)."""
+        (records/rpi5/20261109), are sets of their own, one per cell, tier hardware, beside the measurement of 2026-11-06,
+        one set per cell since 2026-11-30 (zynthian-vangelis-grid-<rate>-<quantum>), whose samplv1 and drumkv1
+        records at these cells are retired beside them (owner 2026-11-30, per plugin and cell)."""
         rpi5 = os.path.join(ROOT, "records", "rpi5")
         self.assertEqual(sorted(os.listdir(rpi5)),
-                         ["zynthian-vangelis", "zynthian-vangelis-48000-256", "zynthian-vangelis-96000-256"])
+                         ["zynthian-vangelis-grid-48000-128", "zynthian-vangelis-grid-48000-256",
+                          "zynthian-vangelis-grid-96000-256", "zynthian-vangelis-48000-256", "zynthian-vangelis-96000-256"])
         for name, rate in (("zynthian-vangelis-48000-256", 48000), ("zynthian-vangelis-96000-256", 96000)):
             d = os.path.join(rpi5, name)
             with open(os.path.join(d, "provenance.json"), encoding="utf-8") as f:

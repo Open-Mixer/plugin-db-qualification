@@ -36,7 +36,11 @@ from sibling_contract import contract_dir, remove  # noqa: E402
 RECORDS = os.path.join(REPO, "records")
 HEADER = os.path.join(REPO, "include", "plugin-qualification-db", "pqdb.h")
 X86 = ("x86-64", "fedora44-48000-512")
-LV2 = ("rpi5", "zynthian-vangelis")
+# the rpi5 measurement of 2026-11-06, one set per cell since 2026-11-30 (tools/rpi5/split-cells.py), in the grid order its
+# records held before the split
+RPI5_CELLS = ("zynthian-vangelis-grid-48000-256", "zynthian-vangelis-grid-96000-256",
+              "zynthian-vangelis-grid-48000-128")
+LV2 = ("rpi5", RPI5_CELLS[0])
 
 
 def tearDownModule():
@@ -105,6 +109,19 @@ def first_record(src=X86, predicate=lambda r: True):
     raise AssertionError(f"no record of {src} satisfies the predicate")
 
 
+def multi_cell(rec):
+    """The record as a plugin-qualify run writes it to a user layer, every cell it measured in one record: its cells of
+    the rpi5 per-cell sets joined back in their old grid order."""
+    name = rec["probe"]["file"][: -len(".probe.json")] + ".qualification.json"
+    rec, grid = copy.deepcopy(rec), []
+    for s in RPI5_CELLS:
+        p = os.path.join(RECORDS, "rpi5", s, name)
+        if os.path.isfile(p):
+            grid += load(p)["measurements"]["grid"]
+    rec["measurements"]["grid"] = grid
+    return rec
+
+
 class Layer(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="pdq-layer-")
@@ -112,7 +129,8 @@ class Layer(unittest.TestCase):
         self.root = os.path.join(self.tmp, "qualification")
         self.db = os.path.join(self.root, "qualification.sqlite")
         self.rec, self.offer, self.cls = first_record(
-            LV2, lambda r: r["plugin"]["format"] == "clap" and len(r["measurements"]["grid"]) > 1)
+            LV2, lambda r: r["plugin"]["format"] == "clap" and len(multi_cell(r)["measurements"]["grid"]) > 1)
+        self.rec = multi_cell(self.rec)
 
     def put(self, rec=None, scope="user", offer=None, cls=None, root=None):
         return q.put(rec if rec is not None else self.rec, scope=scope, offer=offer or self.offer, host_class=cls or self.cls,

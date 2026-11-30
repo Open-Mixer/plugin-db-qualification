@@ -1063,7 +1063,9 @@ today).
   `zynthian-vangelis-48000-256` and `-96000-256`, samplv1 and drumkv1 measured again on 2026-11-08. The migration gives
   the claim to the record of the set whose provenance `measured` (`record_set.measured`, `YYYY-MM-DD`) is later,
   whichever set comes first in byte order, and keeps the other record whole without the claim; every read answers
-  with the newer record. An equal `measured` is refused (`claim-duplicate`, "measured on one date", naming both
+  with the newer record. (Since 2026-11-30 the 2026-11-06 measurement is one set per cell,
+  `zynthian-vangelis-grid-<rate>-<quantum>`, and its samplv1 and drumkv1 records at those two cells are retired
+  beside their re-measure: owner, "keep the qualifications until we have new ones", per plugin and cell.) An equal `measured` is refused (`claim-duplicate`, "measured on one date", naming both
   files), and a contending set whose `measured` is not a date is refused (`claim-undated`); neither is guessed. No
   column is added. In the user layer, a newer
   user record for a shadow key replaces the user's earlier record for that key, whole, in one transaction, even when it

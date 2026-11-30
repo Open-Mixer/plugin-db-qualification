@@ -251,7 +251,7 @@ class Base(unittest.TestCase):
 class DdlColumns(Base):
     """Case 24: the columns of the row judge (record_extension, record.host_extensions, cell.rt_own_threads and
     rt_other_*) are written and exported, and the DDL's own checks hold."""
-    LV2 = ("rpi5", "zynthian-vangelis")
+    LV2 = ("rpi5", "zynthian-vangelis-grid-48000-256")
 
     def made(self, fn=None, src=SRC_SET, files=None, n=2):
         d = make_set(self.tmp, files, n=n, src=src)
@@ -439,7 +439,7 @@ class Refusals(Base):
 
     def test_16_formats_are_checked_against_the_plugin_db_item(self):
         """A plugin-db domain whose formats item holds `clap` only refuses an LV2 record."""
-        cls, set_ = "rpi5", "zynthian-vangelis"
+        cls, set_ = "rpi5", "zynthian-vangelis-grid-48000-256"
         f = find(lambda r, n: r["plugin"]["format"] == "lv2", (cls, set_))
         make_set(self.tmp, [f], src=(cls, set_))
         c = os.path.join(self.tmp, "contract")

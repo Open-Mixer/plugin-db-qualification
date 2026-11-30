@@ -282,6 +282,19 @@ class LatencyAndRules(Layer):
         self.assertEqual(cm.exception.name, "word-unknown")
         self.assertIn("adapter.host", str(cm.exception))
 
+    def test_a_file_scheme_is_one_of_pin_h_and_another_is_refused_by_name(self):
+        """spec 3.8: the DDL holds a scheme's shape only (no word list), so the writer is what refuses a scheme pin.h
+        does not name"""
+        rec, offer, cls = first_record(LV2, lambda r: r.get("binary", {}).get("files"))
+        rec["binary"]["files"][0]["scheme"] = q.FILE_SCHEME_ELF_LOAD
+        self.put(rec, offer=offer, cls=cls)
+        self.assertIn((q.FILE_SCHEME_ELF_LOAD,), self.rows("SELECT scheme FROM record_file"))
+        rec["binary"]["files"][0]["scheme"] = "md5/1"
+        with self.assertRaises(q.Refusal) as cm:
+            self.put(rec, offer=offer, cls=cls)
+        self.assertEqual(cm.exception.name, "file-scheme-unknown")
+        self.assertIn("files[0].scheme", str(cm.exception))
+
 
 class FieldAudit(Layer):
     """The seven fields today's records carry that the first writer refused (spec section 3.5): plugin.name, the pool step's
@@ -808,23 +821,23 @@ class Migration(unittest.TestCase):
         self.layer(f"UPDATE reason SET code = '{old}' WHERE code = 'hosting.memory.unmeasured';")
         steps = os.path.join(self.tmp, "migrations")
         os.makedirs(steps)
-        with open(os.path.join(REPO, "schema", "migrations", "1-to-3.sql"), encoding="utf-8") as f:
+        with open(os.path.join(REPO, "schema", "migrations", "1-to-4.sql"), encoding="utf-8") as f:
             script = f.read()
         line = f"UPDATE v1_reason SET code = 'hosting.memory.unmeasured' WHERE code = '{old}';\n"
         mark = "-- the words renamed from 1 to 2, one UPDATE a word: none (see the header)\n"
         self.assertIn(mark, script)
         checker = q.Checker(q.Domains(contract_dir()))
-        with open(os.path.join(steps, "1-to-3.sql"), "w", encoding="utf-8") as f:
+        with open(os.path.join(steps, "1-to-4.sql"), "w", encoding="utf-8") as f:
             f.write(script.replace(mark, mark + line))
-        q.migrate(self.db, 1, 3, checker, migrations=steps)
+        q.migrate(self.db, 1, 4, checker, migrations=steps)
         with contextlib.closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM reason WHERE code = ?", (old,)).fetchone(), (0,))
         os.unlink(self.db)
         self.layer(f"UPDATE reason SET code = '{old}' WHERE code = 'hosting.memory.unmeasured';")
-        with open(os.path.join(steps, "1-to-3.sql"), "w", encoding="utf-8") as f:
+        with open(os.path.join(steps, "1-to-4.sql"), "w", encoding="utf-8") as f:
             f.write(script)
         with self.assertRaises(q.Refusal) as cm:
-            q.migrate(self.db, 1, 3, checker, migrations=steps)
+            q.migrate(self.db, 1, 4, checker, migrations=steps)
         self.assertEqual(cm.exception.name, "migration-word-unknown")
         self.assertIn(old, str(cm.exception))
 

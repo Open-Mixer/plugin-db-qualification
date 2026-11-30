@@ -9,8 +9,11 @@
 
 #include <omxcontract/omx_domain.h>
 #include <sqlite3.h>
+#include <plugin-db/pin.h>   /* the digest of a file, elf-load/1 and file/1: the rehash of 3 to 4 */
 
 #include <ctype.h>
+#include <dirent.h>
+#include <fcntl.h>
 #include <errno.h>
 #include <math.h>
 #include <pwd.h>
@@ -453,14 +456,230 @@ static int in_names(const names *n, const char *s)
     return 0;
 }
 
+/* ---- 3 to 4: the rehash of a record whose files are installed (spec section 3.8) ---- */
+
+/* a pin's name of a file (percent-encoded where the name needs it, section 3.7) decoded into `out`; -1 when it does not fit
+ * or holds a bad escape */
+static int decode_name(const char *in, char *out, size_t size)
+{
+    size_t n = 0;
+    for (; *in; in++) {
+        int c = (unsigned char)*in;
+        if (c == '%') {
+            if (!isxdigit((unsigned char)in[1]) || !isxdigit((unsigned char)in[2]))
+                return -1;
+            c = (int)strtol((char[]){ in[1], in[2], 0 }, NULL, 16);
+            in += 2;
+        }
+        if (n + 1 >= size)
+            return -1;
+        out[n++] = (char)c;
+    }
+    out[n] = '\0';
+    return 0;
+}
+
+/* the digest of `root`/`name` in `scheme` (PHD_PIN_FILE_SCHEME_ELF_LOAD: the file's own, phd_pin_fd_digest; FILE: all its
+ * bytes), and whether it is an ELF file; -1 when it is no regular file or cannot be read */
+static int digest_at(const char *root, const char *name, int whole, char hex[PHD_SHA256_HEX_LEN + 1], int *elf)
+{
+    char rel[4096], full[8400];
+    struct stat st;
+    int fd, rc = -1;
+    if (decode_name(name, rel, sizeof rel) != 0 || snprintf(full, sizeof full, "%s/%s", root, rel) >= (int)sizeof full)
+        return -1;
+    if ((fd = open(full, O_RDONLY | O_CLOEXEC)) < 0)
+        return -1;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+        *elf = phd_pin_fd_is_elf(fd) == 1;
+        rc = whole ? phd_pin_fd_digest_file(fd, hex) : phd_pin_fd_digest(fd, hex);
+    }
+    close(fd);
+    return rc;
+}
+
+/* the search path of a format, as plugin-qualify-sync searches it (section 3.8): the caller's CLAP or LV2 path
+ * (pqdb_open_at_search), else the defaults, a leading ~ the caller's home, else getpwuid(geteuid())'s; into `dirs`,
+ * ':'-separated. No environment: the command reads it and passes it */
+static void search_path(const pqdb_search *search, const char *format, char *dirs, size_t size)
+{
+    const char *home = search ? search->home : NULL;
+    const char *env = search ? (strcmp(format, "clap") ? search->lv2_path : search->clap_path) : NULL;
+    const char *def = strcmp(format, "clap") ? "~/.lv2:/usr/local/lib/lv2:/usr/lib/lv2:/usr/lib64/lv2"
+                                             : "~/.clap:/usr/lib/clap:/usr/lib64/clap:/usr/local/lib/clap";
+    if (!home || !*home) {
+        struct passwd *pw = getpwuid(geteuid());
+        home = pw && pw->pw_dir && *pw->pw_dir ? pw->pw_dir : NULL;
+    }
+    const char *p = env && *env ? env : def;
+    size_t n = 0;
+    for (; *p && n + 1 < size; p++) {
+        if (*p == '~' && (p == (env && *env ? env : def) || p[-1] == ':') && home) {
+            n += (size_t)snprintf(dirs + n, size - n, "%s", home);
+            if (n >= size) n = size - 1;
+            continue;
+        }
+        dirs[n++] = *p;
+    }
+    dirs[n] = '\0';
+}
+
+typedef struct { int n; char path[64][1024]; char sha[64][PHD_SHA256_HEX_LEN + 1]; } file_list;
+
+/* whether every file of `fl` is under `root` and its whole digest is the stored one */
+static int holds_all(const char *root, const file_list *fl)
+{
+    for (int i = 0; i < fl->n; i++) {
+        char hex[PHD_SHA256_HEX_LEN + 1];
+        int elf = 0;
+        if (digest_at(root, fl->path[i], 1, hex, &elf) != 0 || strcmp(hex, fl->sha[i]))
+            return 0;
+    }
+    return 1;
+}
+
+static int by_name(const void *a, const void *b)
+{
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* the installed root of a record's files: for a .clap the first directory of the search path holding `binary`, for an
+ * LV2 plugin the first bundle of it (its bundles in byte order of their names) holding every file of `fl`; and those
+ * files the very ones (every whole digest the stored one). 1 with the root in `out`, 0 when none */
+static int installed_root(const pqdb_search *search, const char *format, const char *binary, const file_list *fl, char *out, size_t size)
+{
+    char dirs[8192], *save = NULL, *dir;
+    search_path(search, format, dirs, sizeof dirs);
+    for (dir = strtok_r(dirs, ":", &save); dir; dir = strtok_r(NULL, ":", &save)) {
+        if (!strcmp(format, "clap")) {
+            char hex[PHD_SHA256_HEX_LEN + 1];
+            int elf = 0;
+            if (digest_at(dir, binary, 1, hex, &elf) == 0 && holds_all(dir, fl))
+                return snprintf(out, size, "%s", dir) < (int)size;
+            continue;
+        }
+        DIR *d = opendir(dir);
+        struct dirent *e;
+        char **names = NULL;
+        int n = 0, found = 0;
+        if (!d)
+            continue;
+        while ((e = readdir(d))) {
+            char **more;
+            if (e->d_name[0] == '.' || !(more = realloc(names, (size_t)(n + 1) * sizeof *names)))
+                continue;
+            names = more;
+            if ((names[n] = strdup(e->d_name)))
+                n++;
+        }
+        closedir(d);
+        qsort(names, (size_t)n, sizeof *names, by_name);
+        for (int i = 0; i < n && !found; i++) {
+            char bundle[8400];
+            if (snprintf(bundle, sizeof bundle, "%s/%s", dir, names[i]) < (int)sizeof bundle && holds_all(bundle, fl))
+                found = snprintf(out, size, "%s", bundle) < (int)size;
+        }
+        for (int i = 0; i < n; i++)
+            free(names[i]);
+        free(names);
+        if (found)
+            return 1;
+    }
+    return 0;
+}
+
+/* every record of the v1_ tables whose files are installed and are the ones it was measured on: each ELF entry's
+ * sha256 its elf-load/1 digest and its scheme elf-load/1, the key the binary entry's new digest; every other record kept
+ * file/1, as the step left it. The counts on stderr. Runs inside the migration's transaction */
+static int rehash(sqlite3 *db, const char *path, const pqdb_search *search, pqdb_error *err)
+{
+    sqlite3_stmt *rs = NULL, *fs = NULL;
+    int st = S_OK, rehashed = 0, kept = 0;
+    if (sqlite3_prepare_v2(db, "SELECT r.record_id, r.plugin_id, r.binary_path, p.format, p.uri FROM v1_record r "
+                               "JOIN v1_plugin p ON p.plugin_id = r.plugin_id ORDER BY r.record_id", -1, &rs, NULL) != SQLITE_OK ||
+        sqlite3_prepare_v2(db, "SELECT path, sha256 FROM v1_record_file WHERE record_id = ?1 AND scheme = 'file/1' ORDER BY ord",
+                           -1, &fs, NULL) != SQLITE_OK) {
+        st = fail_sql(err, db, path, "cannot read its records to rehash them");
+        goto out;
+    }
+    while (st == S_OK && sqlite3_step(rs) == SQLITE_ROW) {
+        sqlite3_int64 rid = sqlite3_column_int64(rs, 0), pid = sqlite3_column_int64(rs, 1);
+        const char *binary = (const char *)sqlite3_column_text(rs, 2), *format = (const char *)sqlite3_column_text(rs, 3);
+        char uri[2048], root[8400], key[PHD_SHA256_HEX_LEN + 1] = "";
+        file_list *fl = calloc(1, sizeof *fl);   /* 70 KB: never on the stack of a caller's thread */
+        if (!fl) {
+            st = fail(err, S_UNREADABLE, "%s: out of memory", path);
+            break;
+        }
+        snprintf(uri, sizeof uri, "%s", (const char *)sqlite3_column_text(rs, 4));
+        sqlite3_reset(fs);
+        sqlite3_bind_int64(fs, 1, rid);
+        while (sqlite3_step(fs) == SQLITE_ROW && fl->n < 64) {
+            snprintf(fl->path[fl->n], sizeof fl->path[0], "%s", (const char *)sqlite3_column_text(fs, 0));
+            snprintf(fl->sha[fl->n], sizeof fl->sha[0], "%s", (const char *)sqlite3_column_text(fs, 1));
+            fl->n++;
+        }
+        if (!fl->n || !binary || !format || !installed_root(search, format, binary, fl, root, sizeof root)) {
+            free(fl);
+            kept++;
+            continue;
+        }
+        for (int i = 0; i < fl->n && st == S_OK; i++) {
+            char hex[PHD_SHA256_HEX_LEN + 1];
+            int elf = 0;
+            if (digest_at(root, fl->path[i], 0, hex, &elf) != 0) {
+                st = fail(err, S_UNREADABLE, "%s: the rehash cannot read %s/%s", path, root, fl->path[i]);
+                break;
+            }
+            if (!elf)
+                continue;
+            st = exec_fmt(db, path, err, "UPDATE v1_record_file SET sha256 = %Q, scheme = 'elf-load/1' "
+                                         "WHERE record_id = %lld AND path = %Q", hex, (long long)rid, fl->path[i]);
+            if (!strcmp(fl->path[i], binary))
+                memcpy(key, hex, sizeof key);
+        }
+        free(fl);
+        if (st == S_OK && key[0]) {
+            /* the key follows the binary entry: the plugin row of these files, or the row of that key the other records of
+             * the same files already moved to */
+            sqlite3_stmt *k;
+            sqlite3_int64 other = 0;
+            if (sqlite3_prepare_v2(db, "SELECT plugin_id FROM v1_plugin WHERE sha256 = ?1 AND format = ?2 AND uri = ?3", -1, &k,
+                                   NULL) == SQLITE_OK) {
+                sqlite3_bind_text(k, 1, key, -1, SQLITE_STATIC);
+                sqlite3_bind_text(k, 2, format, -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(k, 3, uri, -1, SQLITE_STATIC);
+                if (sqlite3_step(k) == SQLITE_ROW)
+                    other = sqlite3_column_int64(k, 0);
+                sqlite3_finalize(k);
+            }
+            if (other && other != pid)
+                st = exec_fmt(db, path, err, "UPDATE v1_record SET plugin_id = %lld WHERE record_id = %lld", (long long)other,
+                              (long long)rid);
+            else if (!other)
+                st = exec_fmt(db, path, err, "UPDATE v1_plugin SET sha256 = %Q WHERE plugin_id = %lld", key, (long long)pid);
+        }
+        if (st == S_OK)
+            rehashed++;
+    }
+    if (st == S_OK)
+        fprintf(stderr, "plugin-qualification-db: %s: 3 to 4: %d records rehashed from their installed files (elf-load/1), "
+                        "%d kept file/1 (their files absent or other)\n", path, rehashed, kept);
+out:
+    sqlite3_finalize(rs);
+    sqlite3_finalize(fs);
+    return st;
+}
+
 /* the user layer at `from`, taken to PQDB_SCHEMA_VERSION in place, as tools/qualification_db.py migrate does it: a
  * backup copy beside it (<layer>.user_version-<from>), then in one transaction every table T moved aside to v1_T and
  * given the columns of the new T it lacks, the step run over the v1_ tables, the DDL run, every row copied column by
  * column, the v1_ tables dropped, and the foreign keys, the store and every word checked against the installed domains
  * before COMMIT; any failure rolls back and leaves the layer as it was */
-static int migrate_user(const char *path, int from, const char *cdir, pqdb_error *err)
+static int migrate_user(const char *path, int from, const char *cdir, const pqdb_search *search, pqdb_error *err)
 {
-    const char *step = PQDB_SCHEMA_VERSION != 3 ? NULL : from == 1 ? PQDB_MIGRATION_1_TO_3 : from == 2 ? PQDB_MIGRATION_2_TO_3 : NULL;
+    const char *step = PQDB_SCHEMA_VERSION != 4 ? NULL : from == 1 ? PQDB_MIGRATION_1_TO_4 : from == 2 ? PQDB_MIGRATION_2_TO_4
+                     : from == 3 ? PQDB_MIGRATION_3_TO_4 : NULL;
     char bak[4200];
     sqlite3 *db = NULL, *copy = NULL, *mem = NULL;
     sqlite3_backup *b;
@@ -553,6 +772,8 @@ static int migrate_user(const char *path, int from, const char *cdir, pqdb_error
         sqlite3_finalize(c);
     }
     if ((st = exec_sql(db, step, path, "the migration's step", err)) != S_OK)
+        goto rollback;
+    if ((st = rehash(db, path, search, err)) != S_OK)
         goto rollback;
     for (int i = 0; i < old.n; i++) {
         char *q;
@@ -699,7 +920,8 @@ static int read_groupable(pqdb *db, const char *cdir, pqdb_error *err)
 }
 
 /* ---- open ---- */
-static int open_internal(const char *base, const char *user, const char *cdir, pqdb **out, pqdb_error *err)
+static int open_internal(const char *base, const char *user, const char *cdir, const pqdb_search *search, pqdb **out,
+                         pqdb_error *err)
 {
     pqdb *db;
     int vb = 0, vu = 0, st, e, have_base;
@@ -730,7 +952,7 @@ static int open_internal(const char *base, const char *user, const char *cdir, p
             if (vu > 0 && vu < PQDB_SCHEMA_VERSION) {   /* an older user layer is migrated, then opened again */
                 sqlite3_close(db->user);
                 db->user = NULL;
-                if ((st = migrate_user(user, vu, cdir, err)) != S_OK ||
+                if ((st = migrate_user(user, vu, cdir, search, err)) != S_OK ||
                     (st = open_layer(user, 1, &db->user, &vu, err)) != S_OK)
                     goto bad;
                 stamps_of(db, db->seen);   /* the migration is this open's own write, not a change */
@@ -779,7 +1001,13 @@ bad:
 
 int pqdb_open_at(const char *base, const char *user, const char *contract_dir, pqdb **out, pqdb_error *err)
 {
-    return open_internal(base, user, contract_dir, out, err);
+    return open_internal(base, user, contract_dir, NULL, out, err);
+}
+
+int pqdb_open_at_search(const char *base, const char *user, const char *contract_dir, const pqdb_search *search,
+                        pqdb **out, pqdb_error *err)
+{
+    return open_internal(base, user, contract_dir, search, out, err);
 }
 
 int pqdb_open(pqdb_scope scope, pqdb **out, pqdb_error *err)
@@ -796,7 +1024,7 @@ int pqdb_open(pqdb_scope scope, pqdb **out, pqdb_error *err)
     } else if (scope != PQDB_SCOPE_SYSTEM) {
         return fail(err, S_UNREADABLE, "unknown scope %d", (int)scope);
     }
-    return open_internal(BASE_PATH, user, NULL, out, err);
+    return open_internal(BASE_PATH, user, NULL, NULL, out, err);
 }
 
 int pqdb_base_absent(const pqdb *db)

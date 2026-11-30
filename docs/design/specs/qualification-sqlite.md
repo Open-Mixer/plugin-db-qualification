@@ -102,7 +102,9 @@ removed, and the sync reads the base through the reader of section 6.
   `XDG_DATA_HOME`, not `HOME`, not `OMX_CONTRACT_PATH`. The user scope's home comes from `getpwuid(geteuid())`. A stray
   variable in a service's environment does not change which records it runs on.
 - `pqdb_open_at(base, user, contract_dir)` takes the three places. It is for test harnesses and the command only;
-  the header says TEST AND COMMAND ONLY, and a production binary does not call it.
+  the header says TEST AND COMMAND ONLY, and a production binary does not call it. `pqdb_open_at_search(base, user,
+  contract_dir, search)` is the same with the rehash's search places (section 3.8: the home, the CLAP and LV2 search
+  paths), which the command reads from `HOME`, `CLAP_PATH` and `LV2_PATH`.
 - The command `plugin-qualification-db` takes `--base <path>`, `--user <path>` and `--contract-dir <dir>`, and when a
   flag is absent reads `PLUGIN_QUALIFICATION_DB_BASE`, `PLUGIN_QUALIFICATION_DB_USER` and `OMX_CONTRACT_PATH`, then
   falls back to the installed places. Only the command and the tests read these variables.
@@ -841,7 +843,7 @@ lists (section 9, ruling 1).
 
 ### 3.6 `user_version`
 
-`PRAGMA user_version = 2` for this schema, set by the writer as the last statement of a build. The rule:
+`PRAGMA user_version = 4` for this schema (2, 3 and 4 below; 4 is section 3.8), set by the writer as the last statement of a build. The rule:
 
 - There is ONE version, `PQDB_SCHEMA_VERSION` (2). It is written in two places, the header line of
   `schema/qualification.sql` (`user_version 2`), which the writer reads, and `pqdb.h`, which the reader compiles; a
@@ -973,6 +975,62 @@ and no key changes. After that commit:
   added to `records/` again;
 - the list of every record is in the order above.
 
+### 3.8 The scheme of a file's digest (user_version 4)
+
+**The ruling** (owner, 2026-11-28): a pin hashes what the loader maps, so a rebuild that changes only the debug info
+keeps the pin and the qualification. plugin-db defines the digest (its README, "The digest of a file"; `pin.h`
+`phd_pin_fd_digest`): `elf-load/1` for an ELF file (the `PT_LOAD` segments, framed, with the section header fields and
+the GNU build id read as zeros), `file/1` (all its bytes) for every other file. Every digest the store held before is
+`file/1`, an ELF file's too: plugin-hostd, plugin-qualify and the records digested whole files.
+
+**The column.** `record_file` and `no_figures_file` gain `scheme TEXT NOT NULL DEFAULT 'file/1'`: the scheme its
+`sha256` was taken in. A scheme is a name of plugin-db's `pin.h` (`PHD_PIN_FILE_SCHEME_ELF_LOAD`,
+`PHD_PIN_FILE_SCHEME_FILE`), as `layout_scheme` holds `omx-layout/1`, and no domain word (a word holds no slash). The DDL
+holds no word list (section 3.4): its CHECK is the shape of a scheme, a lower-case name, a slash, a version
+(`scheme GLOB '[a-z]*/[0-9]*' AND scheme NOT GLOB '*[^a-z0-9/-]*' AND scheme NOT GLOB '*/*/*'`), and the writer refuses
+a scheme that is not one of `pin.h`'s by name, `file-scheme-unknown`, as it refuses an unknown word. The key (`plugin.sha256`, section 3.7) stays the binary entry's `sha256`, in that entry's scheme. A match
+(section 3.7) compares an entry with the installed file's digest IN THE ENTRY'S SCHEME: `phd_pin_fd_digest` for
+`elf-load/1`, `phd_pin_fd_digest_file` for `file/1`; the reader hands the scheme beside each entry.
+
+**3 to 4** (`schema/migrations/3-to-4.sql` and the runner's rehash, one transaction, section 3.6):
+
+1. the SQL step: every row of `record_file` and `no_figures_file` of version 3 is `file/1` (the runner added the
+   column, NULL; the step sets it);
+2. the rehash, the reader's runner's, in C (`pqdb.c`, on `pqdb_open`): for each record of the layer, its INSTALLED
+   ROOT is looked for as plugin-qualify-sync finds an item's (section 3.7): for a `.clap`, the first directory of
+   the CLAP search path, else `~/.clap`, `/usr/lib/clap`, `/usr/lib64/clap`, `/usr/local/lib/clap`, that holds
+   `binary_path`; for an LV2 plugin, the first bundle (a directory of the LV2 search path, else `~/.lv2`,
+   `/usr/local/lib/lv2`, `/usr/lib/lv2`, `/usr/lib64/lv2`, its bundles in byte order of their names) that holds every
+   path of the record's list. The library reads no environment (section 8, test 11): `pqdb_open` searches the defaults,
+   `~` the home of `getpwuid(geteuid())`; the command and the tests read `HOME`, `CLAP_PATH` and `LV2_PATH` and pass
+   them through `pqdb_open_at_search` (TEST AND COMMAND ONLY, a NULL field the default).
+   **RULED (coordinator, under the owner's night grant, 2026-11-30):** this text named `CLAP_PATH` and `LV2_PATH` as
+   the library's own reads, which section 8's test 11 (no `getenv` import) refuses: plugin-db-qualification#104's check
+   run 46354019335 was red on `libplugin-qualification-db.so.0 imports getenv`. The environment is read by the command,
+   never by the library; test 11 stands and holds it. When a
+   root holds every entry and every entry's `file/1` digest of the installed file is the stored `sha256`, the files
+   are the very ones the record was measured on: each ELF entry's `sha256` becomes the file's `elf-load/1` digest and
+   its scheme `elf-load/1`, each other entry stays `file/1`, and the key becomes the binary entry's new digest (the
+   record's plugin row, or a row of that key, format and uri, which every record of those files then shares);
+3. a record whose files are ABSENT (no root holds them all) or DIFFERENT (a digest that is not the stored one) is kept
+   as it was: every entry `file/1`, the key unchanged. It is never measured again by the migration and never dropped:
+   it holds for the very bytes it was measured on, and for no rebuild of them, until a qualification of those files
+   writes `elf-load/1`. The rehash names on stderr how many records it rehashed and how many it kept.
+
+The writer's Python runner (`tools/qualification_db.py migrate`) runs the SQL step alone and no rehash: a layer the
+writer takes to 4 first keeps every record `file/1`, which is never wrong (a `file/1` entry holds for the very bytes it
+was measured on) and only keeps an unchanged rebuild from matching. OWED: the writer takes a layer below 4 to 4
+through the reader's runner, so the two never differ.
+
+A layer at 4 is not touched again (section 3.6). The base database is built new at every release from `records/`,
+whose digests are the measuring machine's whole files: every base entry is `file/1` until the records are written
+again by a qualification, which is the measuring machine's and not the build's.
+
+**The writer.** A record put at 4 states each entry's scheme (`binary.files[].scheme`, `file/1` when absent, as every
+record of today); plugin-qualify writes `elf-load/1` for an ELF file from the release of the change that switches its
+own digest (owed by plugin-qualify: its `fileSha256`, `digestFiles` and `hostd-pin-files.ts` take the whole file
+today).
+
 ## 4. Merge semantics
 
 - **Per whole record.** A reader's result is one record at one cell. The SHADOW KEY is (`sha256`, `format`, `uri`,
@@ -1096,6 +1154,10 @@ typedef struct { const char *code; char message[256]; } pqdb_error;  /* names th
 int  pqdb_open(pqdb_scope scope, pqdb **out, pqdb_error *err);
 /* TEST AND COMMAND ONLY: the base, the user layer (NULL: none) and the contract directory, given. */
 int  pqdb_open_at(const char *base, const char *user, const char *contract_dir, pqdb **out, pqdb_error *err);
+/* TEST AND COMMAND ONLY: the rehash's search places (section 3.8); a NULL field is the default. No environment. */
+typedef struct { const char *home, *clap_path, *lv2_path; } pqdb_search;
+int  pqdb_open_at_search(const char *base, const char *user, const char *contract_dir, const pqdb_search *search,
+                         pqdb **out, pqdb_error *err);
 /* 1 when the open found no base file: the base layer is empty, every answer is the user layer's alone (section 6). */
 int  pqdb_base_absent(const pqdb *db);
 void pqdb_close(pqdb *db);

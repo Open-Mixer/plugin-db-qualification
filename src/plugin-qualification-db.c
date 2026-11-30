@@ -280,7 +280,9 @@ int main(int argc, char **argv)
         if (!cdir) cdir = getenv("OMX_CONTRACT_PATH");
         if (cdir && !*cdir) cdir = NULL;
 
-        if (pqdb_open_at(base, user, cdir, &db, &err) != 0) {
+        /* the rehash's search places (spec section 3.8): the command reads them, the library reads no environment */
+        pqdb_search search = { getenv("HOME"), getenv("CLAP_PATH"), getenv("LV2_PATH") };
+        if (pqdb_open_at_search(base, user, cdir, &search, &db, &err) != 0) {
             if (is_check)
                 printf("%s %s\n", err.code, err.message);
             else

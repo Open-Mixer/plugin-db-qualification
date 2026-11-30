@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
--- The qualification store from user_version 1 to 3 (this repository's qualification store spec, section 3.6): the step
--- from 1 to 2, below, and 3's two new tables (no_figures, no_figures_file), which the DDL creates empty.
+-- The qualification store from user_version 1 to 4 (this repository's qualification store spec, sections 3.6 and 3.8): the step
+-- from 1 to 2, below, 3's two new tables (no_figures, no_figures_file), which the DDL creates empty, and 4's scheme.
 --
 -- user_version 1 is every layer the dated writers wrote: the DDL of v2026112401, and the later dated builds, which
 -- added cell_voice_point, record.adapter_content, .adapter_loaded, .adapter_refused, cost_entry.voices_basis,
@@ -45,3 +45,7 @@ INSERT OR IGNORE INTO v1_word_check (tbl, col, domain, item) VALUES
   ('no_figures', 'reason', 'qualification', 'QUALIFICATION_NO_FIGURES_REASONS');
 
 -- the words renamed from 1 to 2, one UPDATE a word: none (see the header)
+
+-- 3 to 4 (section 3.8): every file digest of 3 is file/1, the whole file's; the runner then rehashes a record whose
+-- files are installed and are the ones it was measured on (elf-load/1 for an ELF file), and keeps every other file/1
+UPDATE v1_record_file SET scheme = 'file/1';

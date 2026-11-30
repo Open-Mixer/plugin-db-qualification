@@ -1452,7 +1452,9 @@ static int print_pins(const char *user, const char *cdir, const char *host)
     pqdb_error e;
     pqdb_query q = PQDB_QUERY_ANY;
     void *ctx[2];
-    if (pqdb_open_at("/nonexistent/base.sqlite", user, cdir, &db, &e) != 0) { fprintf(stderr, "%s: %s\n", e.code, e.message); return 1; }
+    /* the rehash's search places, from the environment as the command reads them (spec section 3.8) */
+    pqdb_search search = { getenv("HOME"), getenv("CLAP_PATH"), getenv("LV2_PATH") };
+    if (pqdb_open_at_search("/nonexistent/base.sqlite", user, cdir, &search, &db, &e) != 0) { fprintf(stderr, "%s: %s\n", e.code, e.message); return 1; }
     ctx[0] = db; ctx[1] = (void *)host;
     pqdb_each(db, &q, print_one_pin, ctx);
     pqdb_close(db);

@@ -21,7 +21,7 @@
 %global qual_dir %{_datadir}/omx/qualification
 
 Name: plugin-qualification-records
-Version: 0.1.5
+Version: 0.1.6
 Release: 2026112803%{?dist}
 Summary: The qualification layer of plugin-db: records of OpenMixer plugin sets
 License: GPL-3.0-or-later
@@ -35,6 +35,9 @@ BuildRequires: python3
 BuildRequires: gcc make pkgconfig binutils
 BuildRequires: sqlite-devel >= 3.37.0
 BuildRequires: libomx-domain-devel
+# <plugin-db/pin.h>: the rehash of a user layer from 3 to 4 (spec section 3.8)
+BuildRequires: plugin-db-devel
+BuildRequires: pkgconfig(libcrypto)
 # tools/records-db.py: the base database, its words checked against the owners' domains at the releases that publish them
 BuildRequires: python3-jsonschema
 # qualification and machine are plugin-hostd's domains, probe plugin-hostd-protocol's
@@ -185,6 +188,16 @@ done
 %{_mandir}/man1/plugin-qualification-db-write.1*
 
 %changelog
+* Sun Nov 29 2026 Pau Aliagas <linuxnow@gmail.com> - 0.1.6-1
+- release: a push to devel inside a wave reads the wave's channel and its
+  base
+- spec 3.8: user_version 4, the scheme of every stored file digest, and the
+  rehash of a user layer from its installed files
+- spec 3.8: the rehash is the reader's; the writer's runner runs the SQL
+  step alone, and the writer's rehash is owed
+- store 4: every file digest names its scheme, and the reader rehashes a
+  user layer's installed files from 3 to 4
+
 * Sat Nov 28 2026 Pau Aliagas <linuxnow@gmail.com> - 0.1.5-2026112803
 - the reader gives plugin-hostd a record's pin words (pqdb_pin_of) and says
   when the store changed (pqdb_changed)

@@ -4,7 +4,7 @@
 """tools/elf-load-records.py (this repository's qualification store spec, section 3.9) on records copied from records/
 into a temporary directory, over ELF files built here.
 
-    PDQ_PIN_DIGEST=<build>/pin_digest python3 -m unittest tools/test_elf_load_records.py
+    PDQ_PIN_DIGEST=<build>/pin_digest python3 tools/test-elf-load-records.py
 
 PDQ_PIN_DIGEST is test/pin_digest.c built against plugin-db's <plugin-db/pin.h> (`make check` builds it and passes it):
 the digest every assertion compares with is pin.h's, never one this test computes. With none the test fails; it never

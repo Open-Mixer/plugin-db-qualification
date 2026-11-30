@@ -21,7 +21,7 @@
 %global qual_dir %{_datadir}/omx/qualification
 
 Name: plugin-qualification-records
-Version: 0.1.6
+Version: 0.1.7
 Release: 2026112803%{?dist}
 Summary: The qualification layer of plugin-db: records of OpenMixer plugin sets
 License: GPL-3.0-or-later
@@ -188,6 +188,11 @@ done
 %{_mandir}/man1/plugin-qualification-db-write.1*
 
 %changelog
+* Mon Nov 30 2026 Pau Aliagas <linuxnow@gmail.com> - 0.1.7-1
+- debian/control Build-Depends plugin-db-dev, plugin-db's deb of pin.h
+  (libplugin-db-dev is no package: the trixie builds of 0.1.6 had unmet
+  build dependencies, release run 46361966451)
+
 * Sun Nov 29 2026 Pau Aliagas <linuxnow@gmail.com> - 0.1.6-1
 - release: a push to devel inside a wave reads the wave's channel and its
   base

@@ -41,6 +41,8 @@ SENTENCE_PATHS = ("binary.unpinnable", "run.steps[].detail", "measurements.grid[
 PROVENANCE_SENTENCES = ("image", "board", "kernel", "realtime", "jack", "grid", "tierNote", "sources", "repositories")
 # checked against the set's name, not stored (section 3.5)
 PROVENANCE_CHECKED = ("cell",)
+# section 3.9: read by the base as the entry's own digest and scheme, which the table maps
+PIN_DIGEST_PATHS = ("binary.files[].pinDigest.scheme", "binary.files[].pinDigest.sha256")
 MAP_PATHS = ("verdicts[].reasons[].params.*", "cost[].reasons[].params.*", "adapter.params.*", "adapter.cells[].params.*",
              "adapter.versions.*", "rejudged.figures.adapter.versions.*")
 # the table of every array of section 3.5 and the number of its elements across the files
@@ -158,6 +160,13 @@ def held_back(rec):
     for t in ("inProcess", "isolated"):
         if rec["tiers"].get(t, {}).get("host") == CONSOLE:
             del rec["tiers"][t]
+    # section 3.9: an entry holding pinDigest is held in its elf-load/1 digest, and the key is the binary entry's
+    for e in rec["binary"]["files"]:
+        pd = e.pop("pinDigest", None)
+        if pd is not None:
+            e["sha256"], e["scheme"] = pd["sha256"], pd["scheme"]
+            if e["path"] == rec["binary"]["path"]:
+                rec["binary"]["sha256"] = pd["sha256"]
     return rec
 
 
@@ -213,7 +222,7 @@ class Fields(unittest.TestCase):
         """The hand-written table covers every leaf of every record: a field that is in no table is a gap."""
         with open(TSV, encoding="utf-8") as f:
             table = {l.split("\t")[0] for l in f if l.strip() and not l.startswith(("#", "P:"))}
-        known = table | set(MAP_PATHS) | set(SENTENCE_PATHS)
+        known = table | set(MAP_PATHS) | set(SENTENCE_PATHS) | set(PIN_DIGEST_PATHS)
         seen = {}
         for cls in sorted(os.listdir(RECORDS)):
             for s in sorted(os.listdir(os.path.join(RECORDS, cls))):
@@ -338,6 +347,39 @@ class DdlColumns(Base):
             r["measurements"]["grid"][0]["rtSafety"]["otherThreads"] = {"locks": 1}
         d, f = self.made(put)
         self.refused("schema-refused", f)
+
+
+class PinDigest(Base):
+    """Section 3.9: the base holds an entry with pinDigest in its elf-load/1 digest, as the user layer's rehash does,
+    and the key follows the binary entry; a record without one stays file/1."""
+
+    def test_39_an_entry_with_a_pin_digest_is_stored_in_its_elf_load_digest_and_the_key_follows(self):
+        name = find(lambda r, f: r["plugin"]["format"] == "lv2" and len(r["binary"]["files"]) > 1
+                    and any("pinDigest" in e for e in r["binary"]["files"]))
+        rec = load(os.path.join(RECORDS, *SRC_SET, name))
+        make_set(self.tmp, [name])
+        build_ok(self, os.path.join(self.tmp, "records"), self.db)
+        want = [(e["path"], e["pinDigest"]["scheme"], e["pinDigest"]["sha256"]) if "pinDigest" in e
+                else (e["path"], "file/1", e["sha256"]) for e in rec["binary"]["files"]]
+        self.assertIn("file/1", [w[1] for w in want], "the record holds a text file, kept file/1")
+        self.assertEqual(self.rows("SELECT path, scheme, sha256 FROM record_file ORDER BY ord"), want)
+        key = next(e["pinDigest"]["sha256"] for e in rec["binary"]["files"] if e["path"] == rec["binary"]["path"])
+        self.assertNotEqual(key, rec["binary"]["sha256"])
+        self.assertEqual(self.rows("SELECT sha256 FROM plugin"), [(key,)])
+
+    def test_39_a_record_without_a_pin_digest_stays_file_1_with_its_key(self):
+        name = find(lambda r, f: any("pinDigest" in e for e in r["binary"]["files"]))
+        d = make_set(self.tmp, [name])
+
+        def drop(r):
+            for e in r["binary"]["files"]:
+                e.pop("pinDigest", None)
+        edit(d, name, drop)
+        rec = load(os.path.join(d, name))
+        build_ok(self, os.path.join(self.tmp, "records"), self.db)
+        self.assertEqual(self.rows("SELECT path, scheme, sha256 FROM record_file ORDER BY ord"),
+                         [(e["path"], "file/1", e["sha256"]) for e in rec["binary"]["files"]])
+        self.assertEqual(self.rows("SELECT sha256 FROM plugin"), [(rec["binary"]["sha256"],)])
 
 
 class InstrumentFields(Base):

@@ -102,7 +102,9 @@ removed, and the sync reads the base through the reader of section 6.
   `XDG_DATA_HOME`, not `HOME`, not `OMX_CONTRACT_PATH`. The user scope's home comes from `getpwuid(geteuid())`. A stray
   variable in a service's environment does not change which records it runs on.
 - `pqdb_open_at(base, user, contract_dir)` takes the three places. It is for test harnesses and the command only;
-  the header says TEST AND COMMAND ONLY, and a production binary does not call it.
+  the header says TEST AND COMMAND ONLY, and a production binary does not call it. `pqdb_open_at_search(base, user,
+  contract_dir, search)` is the same with the rehash's search places (section 3.8: the home, the CLAP and LV2 search
+  paths), which the command reads from `HOME`, `CLAP_PATH` and `LV2_PATH`.
 - The command `plugin-qualification-db` takes `--base <path>`, `--user <path>` and `--contract-dir <dir>`, and when a
   flag is absent reads `PLUGIN_QUALIFICATION_DB_BASE`, `PLUGIN_QUALIFICATION_DB_USER` and `OMX_CONTRACT_PATH`, then
   falls back to the installed places. Only the command and the tests read these variables.
@@ -996,9 +998,16 @@ a scheme that is not one of `pin.h`'s by name, `file-scheme-unknown`, as it refu
    column, NULL; the step sets it);
 2. the rehash, the reader's runner's, in C (`pqdb.c`, on `pqdb_open`): for each record of the layer, its INSTALLED
    ROOT is looked for as plugin-qualify-sync finds an item's (section 3.7): for a `.clap`, the first directory of
-   `CLAP_PATH`, else `~/.clap`, `/usr/lib/clap`, `/usr/lib64/clap`, `/usr/local/lib/clap`, that holds `binary_path`;
-   for an LV2 plugin, the first bundle (a directory of `LV2_PATH`, else `~/.lv2`, `/usr/local/lib/lv2`, `/usr/lib/lv2`,
-   `/usr/lib64/lv2`, its bundles in byte order of their names) that holds every path of the record's list. When a
+   the CLAP search path, else `~/.clap`, `/usr/lib/clap`, `/usr/lib64/clap`, `/usr/local/lib/clap`, that holds
+   `binary_path`; for an LV2 plugin, the first bundle (a directory of the LV2 search path, else `~/.lv2`,
+   `/usr/local/lib/lv2`, `/usr/lib/lv2`, `/usr/lib64/lv2`, its bundles in byte order of their names) that holds every
+   path of the record's list. The library reads no environment (section 8, test 11): `pqdb_open` searches the defaults,
+   `~` the home of `getpwuid(geteuid())`; the command and the tests read `HOME`, `CLAP_PATH` and `LV2_PATH` and pass
+   them through `pqdb_open_at_search` (TEST AND COMMAND ONLY, a NULL field the default).
+   **RULED (coordinator, under the owner's night grant, 2026-11-30):** this text named `CLAP_PATH` and `LV2_PATH` as
+   the library's own reads, which section 8's test 11 (no `getenv` import) refuses: plugin-db-qualification#104's check
+   run 46354019335 was red on `libplugin-qualification-db.so.0 imports getenv`. The environment is read by the command,
+   never by the library; test 11 stands and holds it. When a
    root holds every entry and every entry's `file/1` digest of the installed file is the stored `sha256`, the files
    are the very ones the record was measured on: each ELF entry's `sha256` becomes the file's `elf-load/1` digest and
    its scheme `elf-load/1`, each other entry stays `file/1`, and the key becomes the binary entry's new digest (the
@@ -1145,6 +1154,10 @@ typedef struct { const char *code; char message[256]; } pqdb_error;  /* names th
 int  pqdb_open(pqdb_scope scope, pqdb **out, pqdb_error *err);
 /* TEST AND COMMAND ONLY: the base, the user layer (NULL: none) and the contract directory, given. */
 int  pqdb_open_at(const char *base, const char *user, const char *contract_dir, pqdb **out, pqdb_error *err);
+/* TEST AND COMMAND ONLY: the rehash's search places (section 3.8); a NULL field is the default. No environment. */
+typedef struct { const char *home, *clap_path, *lv2_path; } pqdb_search;
+int  pqdb_open_at_search(const char *base, const char *user, const char *contract_dir, const pqdb_search *search,
+                         pqdb **out, pqdb_error *err);
 /* 1 when the open found no base file: the base layer is empty, every answer is the user layer's alone (section 6). */
 int  pqdb_base_absent(const pqdb *db);
 void pqdb_close(pqdb *db);

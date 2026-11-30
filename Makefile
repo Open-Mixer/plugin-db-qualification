@@ -108,6 +108,7 @@ check: $(BUILD)/test_reader $(BUILD)/plugin-qualification-db $(BUILD)/shim.so $(
 	sh test/test_pool_round_trip.sh $(BUILD)/test_reader $(CONTRACTDIR)
 	sh test/test_no_figures.sh $(BUILD)/test_reader $(CONTRACTDIR)
 	sh test/test_rehash.sh $(BUILD)/test_reader $(CONTRACTDIR) $(BUILD)/pin_digest
+	PDQ_PIN_DIGEST=$(abspath $(BUILD)/pin_digest) python3 -m unittest tools/test_elf_load_records.py
 	sh test/test_nm.sh $(BUILD)/$(SONAME)
 	sh test/test_cxx.sh $(BUILD)
 	PQDB_TEST_CONTRACTDIR=$(CONTRACTDIR) sh test/test_command.sh $(BUILD)/plugin-qualification-db $(BUILD)/fixtures test/fixtures $(abspath $(BUILD)/shim.so)

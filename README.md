@@ -92,6 +92,59 @@ there is none. A refusal is named on standard error, nothing is written, and the
 spec: `path-absolute`, `binary-not-in-files`, `key-not-the-binary`, `files-unordered`, `files-duplicate`, `files-empty`,
 `word-unknown`, `field-unmapped`, and others.
 
+## The pins and verdicts plugin-hostd reads
+
+plugin-hostd (0.23.0 and later) takes every plugin's pin and verdict from this store, through the reader library. There is
+no pin file between them: a record the writer puts is read by a running daemon at its next idle tick
+(`pqdb_changed` tells it that a layer is another file than the one it opened).
+
+For a plugin it is about to load, the daemon hashes the files the plugin loads and asks for a record whose file list is
+exactly those files. `pqdb_pin_of` gives the words of that record's pin for one host profile (plugin-hostd reads
+`omx-clap-host`):
+
+| the record says | the pin's verdict |
+| --- | --- |
+| `suitable` | `in-process`: the plugin may share a worker |
+| `conditional`, every conditional reason a groupable one (the qualification domain's list) | `in-process` |
+| `conditional`, any other reason | `isolated`: a worker of its own |
+| `unsuitable` | `refused` |
+| `unknown`, or not measured for the host | no verdict: plugin-hostd asks for a quick check and loads nothing meanwhile |
+
+The record's isolated step can then make the word `isolated` or `refused`, the history this machine class recorded for
+the plugin can adjust it, and its pool step adds `pool=cores` or `pool=off`. Several matching records: the worst
+verdict stands.
+
+### A quick check that ended with no figures
+
+A quick check that crashed, reached its memory limit or ran past its budget measured nothing, but it is not left
+unanswered: it is stored as a record of its own kind, the files the check was about and the reason, and plugin-hostd
+reads it as `refused` for those files until the operator's `pin_accept`. The reasons are the qualification domain's
+`QUALIFICATION_NO_FIGURES_REASONS`:
+
+| reason | what happened |
+| --- | --- |
+| `probe.crashed` | the plugin crashed the probe |
+| `probe.memory-limit` | the probe reached its memory limit |
+| `probe.timeout` | the check ran past its budget |
+
+plugin-qualify's quick-check runner writes it with:
+
+```
+plugin-qualification-db-write no-figures --scope system --format clap --uri <id> --host omx-clap-host \
+    --reason probe.crashed --file <path>=<sha256> [--file ...]
+```
+
+A reason missing or not of that list is refused by name (`no-figures-reason`). A `put` of a record with figures for the plugin removes its
+figure-less records, so a later real measurement replaces the refusal. To list them:
+
+```
+sqlite3 -readonly /var/lib/omx/qualification/qualification.sqlite 'SELECT format, uri, host, reason, at FROM no_figures'
+```
+
+The store that holds them is at `user_version` 3. A user layer at 1 or 2 is migrated in place by SQL the first time a
+reader or the writer opens it (a copy of the old file is kept beside it as `<layer>.user_version-<n>`); nothing is
+measured again.
+
 ## Building
 
 The reader is built with `make` and tested with `make check`. It needs a C compiler, `sqlite3` 3.37.0 or later (the first with

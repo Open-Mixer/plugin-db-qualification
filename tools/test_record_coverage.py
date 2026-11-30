@@ -38,7 +38,7 @@ class Coverage(unittest.TestCase):
         self.put("rpi5/old/b.default", record("lv2", "urn:b", [(48000, 256), (96000, 256)]))
         self.put("x86-64/f-48000-512/c.custom", record("clap", "c", [(48000, 512)]))
         self.git("add", "-A")
-        self.git("commit", "-qm", "base")
+        self.git("-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "base")
 
     def tearDown(self):
         self.tmp.cleanup()

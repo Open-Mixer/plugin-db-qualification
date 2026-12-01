@@ -88,16 +88,20 @@ def without_sentences(rec):
     return rec
 
 
-def first_record(src=X86, predicate=lambda r: True):
+def first_record(src=X86, predicate=lambda r: True, published=False):
     """(record, offer, host class) of the first record of a real set that satisfies the predicate, in the form of section
     3.7: a CLAP record's binary.path is its file's own name and its hostExtensions are the probe output's list (a
-    crashed or timed-out probe offered none, and the record gets none)."""
+    crashed or timed-out probe offered none, and the record gets none). The record is as plugin-qualify writes it,
+    without the published sets' pinDigest (section 3.9), unless `published`."""
     cls, set_ = src
     d = os.path.join(RECORDS, cls, set_)
     for f in sorted(os.listdir(d), key=os.fsencode):
         if not f.endswith(".qualification.json"):
             continue
         rec = load(os.path.join(d, f))
+        if not published:
+            for e in rec["binary"]["files"]:
+                e.pop("pinDigest", None)
         if rec["plugin"]["format"] == "clap":
             rec["binary"]["path"] = rec["binary"]["files"][0]["path"]
             offer = load(os.path.join(d, rec["probe"]["file"]))["offer"]
@@ -304,7 +308,7 @@ class LatencyAndRules(Layer):
         """spec 3.9: the writer takes a published record as it is, pinDigest beside file/1 (test_pool_round_trip.sh puts
         one), and holds the entry in its elf-load/1 digest, as records-db does; the key is the binary entry's"""
         rec, offer, cls = first_record(LV2, lambda r: any(
-            "pinDigest" in e and e["path"] == r["binary"]["path"] for e in r["binary"]["files"]))
+            "pinDigest" in e and e["path"] == r["binary"]["path"] for e in r["binary"]["files"]), published=True)
         self.put(rec, offer=offer, cls=cls)
         want = [(e["path"], e["pinDigest"]["scheme"], e["pinDigest"]["sha256"]) if "pinDigest" in e
                 else (e["path"], q.FILE_SCHEME_WHOLE, e["sha256"]) for e in rec["binary"]["files"]]

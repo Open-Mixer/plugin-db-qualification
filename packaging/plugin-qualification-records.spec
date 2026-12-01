@@ -21,7 +21,7 @@
 %global qual_dir %{_datadir}/omx/qualification
 
 Name: plugin-qualification-records
-Version: 0.1.9
+Version: 0.1.10
 Release: 2026112803%{?dist}
 Summary: The qualification layer of plugin-db: records of OpenMixer plugin sets
 License: GPL-3.0-or-later
@@ -188,6 +188,11 @@ done
 %{_mandir}/man1/plugin-qualification-db-write.1*
 
 %changelog
+* Tue Dec 01 2026 Pau Aliagas <linuxnow@gmail.com> - 0.1.10-1
+- reader: pqdb_files_scheme hands each file entry's scheme beside it;
+  query --json prints it on every file, the record export on an entry
+  that is not file/1, so an elf-load/1 entry survives put (#120)
+
 * Tue Dec 01 2026 Pau Aliagas <linuxnow@gmail.com> - 0.1.9-1
 - reader: a records base older than the reader is migrated in memory on
   open, its file never written (#122)

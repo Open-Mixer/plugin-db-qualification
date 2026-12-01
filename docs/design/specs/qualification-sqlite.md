@@ -734,7 +734,7 @@ Every leaf of `plugin-qualify.qualification-record/1` as today's records hold it
 | `provenance` | not stored: a record's provenance is its set's (`record_set`, `set_package`, `set_setting`), and a record of the user layer has none; the writer refuses it as `field-unmapped`, and the sync writes none |
 | (none) | `record.pkg_format`, `pkg_name`, `pkg_version`, `pkg_release`, `pkg_distro`, `pkg_arch`: NULL (below) |
 | `binary.path` | `record.binary_path`: the path RELATIVE TO THE INSTALL ROOT (section 3.7). An absolute one is refused (`path-absolute`); `records/` is rewritten once, not read in two forms (section 3.7) |
-| `binary.files[].path`, `.sha256` | `record_file.path`, `record_file.sha256`, in the list order of section 3.7 |
+| `binary.files[].path`, `.sha256`, `.scheme` | `record_file.path`, `record_file.sha256`, `record_file.scheme`, in the list order of section 3.7; `scheme` is exported only for an entry that is not `file/1` (section 3.8) |
 | `binary.layout.scheme`, `.sha256` | `record.layout_scheme`, `record.layout_sha256` |
 | `binary.unpinnable` | `record.unpinnable` = 1 (its sentence: see below) |
 | `testedVersion` | `record.tested_version` |
@@ -1000,7 +1000,11 @@ holds no word list (section 3.4): its CHECK is the shape of a scheme, a lower-ca
 (`scheme GLOB '[a-z]*/[0-9]*' AND scheme NOT GLOB '*[^a-z0-9/-]*' AND scheme NOT GLOB '*/*/*'`), and the writer refuses
 a scheme that is not one of `pin.h`'s by name, `file-scheme-unknown`, as it refuses an unknown word. The key (`plugin.sha256`, section 3.7) stays the binary entry's `sha256`, in that entry's scheme. A match
 (section 3.7) compares an entry with the installed file's digest IN THE ENTRY'S SCHEME: `phd_pin_fd_digest` for
-`elf-load/1`, `phd_pin_fd_digest_file` for `file/1`; the reader hands the scheme beside each entry.
+`elf-load/1`, `phd_pin_fd_digest_file` for `file/1`; the reader hands the scheme beside each entry: `pqdb_files_scheme` (`pqdb_files` is the list without it, for a caller
+that compares nothing), and the `scheme` of every object of `files` in the command's `query --json`, `file/1` or
+`elf-load/1` always, after `sha256`. `pqdb_record_json` (`query --json --records`) writes `scheme` on an entry that is
+not `file/1` and leaves it out of a `file/1` one, as the writer's export does, so a record of before reads back byte for
+byte and a record whose entry is `elf-load/1` keeps it when `put` stores it in another layer.
 
 **3 to 4** (`schema/migrations/3-to-4.sql` and the runner's rehash, one transaction, section 3.6):
 
@@ -1237,6 +1241,11 @@ int  pqdb_each(const pqdb *db, const pqdb_query *q, int (*each)(const pqdb_resul
    until each returns. The reader hashes nothing: the caller compares the list with what it hashed. A non-zero return
    of each stops the walk and is returned. 0, or a refusal status. */
 int  pqdb_files(const pqdb *db, const pqdb_result *r, int (*each)(const char *path, const char *sha256, void *), void *ctx);
+/* The same list with the scheme each sha256 was taken in (section 3.8): each(path, sha256, scheme, ctx), scheme `file/1`
+   or `elf-load/1`, the strings valid until each returns. A caller compares an entry with the installed file's digest in
+   THAT scheme (phd_pin_fd_digest for `elf-load/1`, phd_pin_fd_digest_file for `file/1`). Added at 0.1.10, the soname kept. */
+int  pqdb_files_scheme(const pqdb *db, const pqdb_result *r,
+                       int (*each)(const char *path, const char *sha256, const char *scheme, void *), void *ctx);
 
 /* The record of a result as one JSON document of `plugin-qualify.qualification-record/1`, as section 5's exporter writes it
    (the sentences of section 3.5 absent), in memory the caller frees with free(). */
@@ -1654,7 +1663,10 @@ makes it fail.
 18. **`pqdb_files`.** The list of a result is the record's `record_file` rows in `ord` order, paths and hashes equal to
     the test's own read; every cell of one record gives the same list; the strings are valid in the callback only. A
     non-zero return stops the walk and is returned. Fails when the order is the rowid's or the path's by a locale
-    (sabotage: `ORDER BY path COLLATE NOCASE`).
+    (sabotage: `ORDER BY path COLLATE NOCASE`). `pqdb_files_scheme` gives the same list with each entry's
+    `record_file.scheme`, over a fixture with an entry of each scheme; `query --json` prints that scheme on every file
+    object and `--records` only on the entry that is not `file/1`; an `elf-load/1` entry exported through the reader and
+    put by the writer is stored `elf-load/1` (sabotage: the export without `scheme`).
 19. **`binary_path` and `layer` filters.** `binary_path` returns only records of that path and is exact (`X.clap` finds no
     `Y/X.clap`, none of another case). `layer` `user` returns every user record of the filters, including one that
     shadows a base record, and none of the base; `layer` `base` returns the base record the user one shadows; NULL
@@ -1669,7 +1681,7 @@ makes it fail.
     values, and holds none of the sentence paths of section 3.5; the caller's `free` releases it; an error gives
     `pqdb_error`. Fails when a column is missing or a number changes type (sabotage: a fraction read as an integer).
 22. **The command's widened shape.** `query --json` prints exactly the keys of section 6 in that order (a test checks
-    the key list), `files` a non-empty array of `path` and `sha256`, `unpinnable` 0 or 1, absent figures `null`.
+    the key list), `files` a non-empty array of `path`, `sha256` and `scheme`, `unpinnable` 0 or 1, absent figures `null`.
     `query --json --records` prints one line per record, with its `set` and the record document; with `--rate` and
     `--quantum` it prints the record that claims that cell, and either alone exits 2.
     `counts --json` prints one line per format. `--scope` with `--base` or `--user` exits 2; `--scope system` reads the

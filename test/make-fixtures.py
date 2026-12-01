@@ -481,6 +481,19 @@ def at_version_1(src, dst, edit=None):
     c.execute("PRAGMA user_version = 1")
     c.commit(); c.close()
 
+def at_version_2(src, dst):
+    """A layer at user_version 2, the DDL of 0.1.4's records package (#122): the layer of `src` without what 3 and 4 added,
+    the tables no_figures and no_figures_file, their word_check rows, and record_file.scheme."""
+    shutil.copy(src, dst)
+    c = sqlite3.connect(dst)
+    c.execute("PRAGMA foreign_keys = OFF")
+    c.execute("DROP TABLE IF EXISTS no_figures_file")
+    c.execute("DROP TABLE IF EXISTS no_figures")
+    c.execute("DELETE FROM word_check WHERE tbl = 'no_figures'")
+    c.execute("ALTER TABLE record_file DROP COLUMN scheme")
+    c.execute("PRAGMA user_version = 2")
+    c.commit(); c.close()
+
 # ---- the pin's words (section 3.7, pqdb_pin_of): one plugin per case, its omx-clap-host verdict, reasons and steps; the
 # expected words in the uri: urn:pin-<case>. The ratings are the qualification domain's (suitable, unsuitable, unknown),
 # which the fixture contract does not hold: verdict.rating and reason.code are left out of this fixture's word check ----
@@ -538,6 +551,9 @@ def main(out):
     c = sqlite3.connect(p("user-v1-later.sqlite")); c.execute("PRAGMA user_version = 1"); c.commit(); c.close()
     at_version_1(p("user.sqlite"), p("user-v1-bad-rating.sqlite"),
                  "UPDATE verdict SET rating = 'excellent' WHERE record_id = (SELECT min(record_id) FROM verdict)")
+    # a records package at 2 under a reader at 4 (#122), and a base at 1 beside a user layer at 1
+    at_version_2(p("base.sqlite"), p("base-v2.sqlite"))
+    at_version_1(p("base.sqlite"), p("base-v1.sqlite"))
     build(p("base-next.sqlite"), 0, BASE, version=VERSION + 1)
     build(p("user-next.sqlite"), 1, USER, version=VERSION + 1)
     build(p("base-v0.sqlite"), 0, BASE, version=0)

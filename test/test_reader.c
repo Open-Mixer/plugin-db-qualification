@@ -1290,6 +1290,50 @@ static void t25_migrate_user_layer(void)
     CHECK(version_of(user) == 1 && same_file(user, first), "a refused migration changed the layer");
 }
 
+/* a base older than the reader (#122): the records package at 2 under a reader at 4. Opened with a user layer at the
+ * reader's version, alone, and at 1 beside a user layer at 1, it answers every row it holds, as the same base at the
+ * reader's version does, and its file is left byte for byte as it was, at its own version: migrated in memory, never
+ * on disk */
+static int rows_same(const rows *a, const rows *b)
+{
+    if (a->n != b->n)
+        return 0;
+    for (int i = 0; i < a->n; i++)
+        if (strcmp(a->r[i].layer, b->r[i].layer) || strcmp(a->r[i].sha, b->r[i].sha) || strcmp(a->r[i].uri, b->r[i].uri) ||
+            a->r[i].rate != b->r[i].rate || a->r[i].quantum != b->r[i].quantum || a->r[i].median != b->r[i].median)
+            return 0;
+    return 1;
+}
+static void t26_older_base(void)
+{
+    static const char *const old[] = { "base-v2.sqlite", "base-v1.sqlite" };
+    pqdb *db;
+    rows want, got;
+    pqdb_query q = any();
+    char *root = tmpdir(), *base = under(root, "base.sqlite"), *user = under(root, "user.sqlite"), *was = under(root, "was.sqlite");
+    if (open_ok(fx("base.sqlite"), fx("user.sqlite"), GOOD, &db)) { CHECK(0, "open of the base at %d", PQDB_SCHEMA_VERSION); return; }
+    CHECK(walk(db, &q, &want) == 0 && want.n > 0, "the rows of the base at %d and the user layer", PQDB_SCHEMA_VERSION);
+    pqdb_close(db);
+    for (int k = 0; k < 2; k++) {
+        int v = version_of(fx(old[k]));
+        CHECK(v > 0 && v < PQDB_SCHEMA_VERSION, "%s is at %d", old[k], v);
+        copy(fx(old[k]), base);
+        copy(fx(old[k]), was);
+        copy(fx(k ? "user-v1.sqlite" : "user.sqlite"), user);
+        if (open_ok(base, user, GOOD, &db)) { CHECK(0, "open of the base at %d, user layer at %d", v, version_of(user)); continue; }
+        CHECK(walk(db, &q, &got) == 0, "walk over the base at %d", v);
+        CHECK(rows_same(&want, &got), "the base at %d with a user layer: %d rows, at %d %d", v, got.n, PQDB_SCHEMA_VERSION, want.n);
+        CHECK(!pqdb_base_absent(db), "the base at %d reads as absent", v);
+        pqdb_close(db);
+        CHECK(same_file(base, was) && version_of(base) == v, "the base at %d was written (now at %d)", v, version_of(base));
+        CHECK(version_of(user) == PQDB_SCHEMA_VERSION, "the user layer is at %d", version_of(user));
+        if (open_ok(base, NULL, GOOD, &db)) { CHECK(0, "open of the base at %d alone", v); continue; }
+        CHECK(walk(db, &q, &got) == 0 && matches_expect(&got, fx("expect-base.tsv")), "the base at %d alone is not the base's rows", v);
+        pqdb_close(db);
+        CHECK(same_file(base, was), "the base at %d alone was written", v);
+    }
+}
+
 /* ---- the pin's words (section 3.7, pqdb_pin_of) and a changed store (pqdb_changed) ---- */
 struct pin_case { const char *uri, *verdict, *pool; int status; };
 static const struct pin_case PIN_CASES[] = {
@@ -1421,7 +1465,7 @@ static const test TESTS[] = {
     { "08 another key is not shadowed", t08_other_key_not_shadowed, 0 }, { "09 package lookup", t09_package_lookup, 0 },
     { "10 read only", t10_read_only, 0 }, { "10 snapshots ignore neighbours", snapshot_neighbours, 0 }, { "12 busy", t12_busy, 0 }, { "13 figures agree with qualcost", t13_figures, 0 },
     { "16 hot journal", t16_hot_journal, 0 }, { "17 adapter code in parts", t17_adapter_code, 0 },
-    { "18 verdict of a result", t18_verdict, 0 },
+    { "18 verdict of a result", t18_verdict, 0 }, { "26 a base older than the reader", t26_older_base, 0 },
     { "spec 17 the identity fields", spec17_identity, 0 }, { "spec 18 pqdb_files", spec18_files, 0 },
     { "spec 19 binary_path and layer filters", spec19_filters, 0 },
     { "spec 20 pqdb_counts", spec20_counts, 0 }, { "spec 21 pqdb_record_json", spec21_record_json, 0 },

@@ -118,6 +118,9 @@ jobs:
           # a pull request into devel, or a dispatch off main, in a wave reads that wave's devel channel above staging (Open-Mixer/.github#329)
           devel-channel: ${{ ((startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && vars.OMX_DEVEL_CHANNEL || '' }}
           devel-base: ${{ ((startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && vars.OMX_DEVEL_BASE || '' }}
+          # a pull request into devel reads the staging channel whatever this says; a dispatch off main is that pull
+          # request's head and reads it too (plugin-hostd-contract and its kind are in staging before the real channel)
+          staging: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
       # make check puts records through the writer (python3-jsonschema) and reads the owners' domains from the installed
       # contract directory, as the spec's %check does: qualification and machine are plugin-hostd's, probe
       # plugin-hostd-protocol's, plugin-db plugin-db's, hosting omx-clap's (the BuildRequires of

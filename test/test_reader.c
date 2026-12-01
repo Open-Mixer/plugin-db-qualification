@@ -716,6 +716,44 @@ static void spec18_files(void)
     sqlite3_close(w.h[0]); sqlite3_close(w.h[1]);
 }
 
+typedef struct { char path[8][64], sha[8][65], scheme[8][16]; int n, stop_at; } slist;
+static int collect_scheme(const char *path, const char *sha, const char *scheme, void *ctx)
+{
+    slist *f = ctx;
+    if (f->n < 8) { snprintf(f->path[f->n], 64, "%s", path); snprintf(f->sha[f->n], 65, "%s", sha); snprintf(f->scheme[f->n], 16, "%s", scheme); }
+    f->n++;
+    return f->stop_at && f->n == f->stop_at ? 7 : 0;
+}
+/* section 3.8: the reader hands the scheme beside each entry, from record_file.scheme: one entry of each scheme */
+static void spec18_files_scheme(void)
+{
+    pqdb *db;
+    pqdb_query q = any();
+    rows o;
+    slist f;
+    flist g;
+    pqdb_result lv2 = { 0 };
+    if (open_ok(fx("base-schemes.sqlite"), fx("user.sqlite"), GOOD, &db)) { CHECK(0, "open"); return; }
+    q.format = "lv2"; q.layer = "base";
+    memset(&f, 0, sizeof f); memset(&g, 0, sizeof g);
+    CHECK(walk(db, &q, &o) == 0 && o.n == 1, "the lv2 base result");
+    if (o.n == 1) {
+        lv2.layer = o.r[0].layer; lv2.sha256 = o.r[0].sha; lv2.format = o.r[0].format; lv2.uri = o.r[0].uri;
+        lv2.offer = o.r[0].offer; lv2.host_class = o.r[0].cls; lv2.rate = o.r[0].rate; lv2.quantum = o.r[0].quantum;
+        CHECK(pqdb_files_scheme(db, &lv2, collect_scheme, &f) == 0 && f.n == 4, "%d entries", f.n);
+        CHECK(pqdb_files(db, &lv2, collect_file, &g) == 0 && g.n == f.n, "the list without the scheme is the same list");
+        for (int i = 0; i < f.n && i < 4 && i < g.n; i++)
+            CHECK(strcmp(f.path[i], g.path[i]) == 0 && strcmp(f.sha[i], g.sha[i]) == 0, "entry %d is not pqdb_files'", i);
+        CHECK(f.n == 4 && strcmp(f.path[2], "p3.so") == 0 && strcmp(f.scheme[2], "elf-load/1") == 0,
+              "the binary's entry is %s", f.n == 4 ? f.scheme[2] : "(none)");
+        CHECK(f.n == 4 && strcmp(f.scheme[0], "file/1") == 0 && strcmp(f.scheme[1], "file/1") == 0 && strcmp(f.scheme[3], "file/1") == 0,
+              "the other entries are not file/1: %s %s %s", f.scheme[0], f.scheme[1], f.scheme[3]);
+        memset(&f, 0, sizeof f); f.stop_at = 2;
+        CHECK(pqdb_files_scheme(db, &lv2, collect_scheme, &f) == 7 && f.n == 2, "a non-zero return stops the walk and is returned: %d", f.n);
+    }
+    pqdb_close(db);
+}
+
 static void spec19_filters(void)
 {
     pqdb *db;
@@ -1466,7 +1504,7 @@ static const test TESTS[] = {
     { "10 read only", t10_read_only, 0 }, { "10 snapshots ignore neighbours", snapshot_neighbours, 0 }, { "12 busy", t12_busy, 0 }, { "13 figures agree with qualcost", t13_figures, 0 },
     { "16 hot journal", t16_hot_journal, 0 }, { "17 adapter code in parts", t17_adapter_code, 0 },
     { "18 verdict of a result", t18_verdict, 0 }, { "26 a base older than the reader", t26_older_base, 0 },
-    { "spec 17 the identity fields", spec17_identity, 0 }, { "spec 18 pqdb_files", spec18_files, 0 },
+    { "spec 17 the identity fields", spec17_identity, 0 }, { "spec 18 pqdb_files", spec18_files, 0 }, { "spec 18 pqdb_files_scheme", spec18_files_scheme, 0 },
     { "spec 19 binary_path and layer filters", spec19_filters, 0 },
     { "spec 20 pqdb_counts", spec20_counts, 0 }, { "spec 21 pqdb_record_json", spec21_record_json, 0 },
     { "spec 24 read only still", spec24_read_only, 0 },

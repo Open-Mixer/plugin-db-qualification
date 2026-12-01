@@ -18,6 +18,7 @@
 #include <math.h>
 #include <pwd.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -479,22 +480,85 @@ static int decode_name(const char *in, char *out, size_t size)
     return 0;
 }
 
+/* the digests one rehash has taken, by full path and scheme: an LV2 record's files are looked for in every bundle of the
+ * search path, so one manifest.ttl would be hashed once per record of the layer (a base of 5,328 records took 9 s on a
+ * desk); within one migration a file is taken as it was the first time it was read (#122) */
+typedef struct { char *full; int whole, rc, elf; char hex[PHD_SHA256_HEX_LEN + 1]; } digest_seen;
+typedef struct { digest_seen *slot; size_t cap, n; } digest_cache;
+
+static uint64_t fnv(const char *s, int whole)
+{
+    uint64_t h = 1469598103934665603ULL ^ (uint64_t)whole;
+    for (; *s; s++)
+        h = (h ^ (unsigned char)*s) * 1099511628211ULL;
+    return h;
+}
+
+/* the slot of `full` in `scheme`, an empty one where it would go; NULL when the table cannot grow */
+static digest_seen *cache_slot(digest_cache *c, const char *full, int whole)
+{
+    if (c->n * 2 >= c->cap) {
+        size_t cap = c->cap ? c->cap * 2 : 1024;
+        digest_seen *slot = calloc(cap, sizeof *slot);
+        if (!slot)
+            return NULL;
+        for (size_t i = 0; i < c->cap; i++)
+            if (c->slot[i].full) {
+                size_t k = fnv(c->slot[i].full, c->slot[i].whole) & (cap - 1);
+                while (slot[k].full)
+                    k = (k + 1) & (cap - 1);
+                slot[k] = c->slot[i];
+            }
+        free(c->slot);
+        c->slot = slot;
+        c->cap = cap;
+    }
+    for (size_t k = fnv(full, whole) & (c->cap - 1);; k = (k + 1) & (c->cap - 1))
+        if (!c->slot[k].full || (c->slot[k].whole == whole && !strcmp(c->slot[k].full, full)))
+            return &c->slot[k];
+}
+
+static void cache_free(digest_cache *c)
+{
+    for (size_t i = 0; i < c->cap; i++)
+        free(c->slot[i].full);
+    free(c->slot);
+    memset(c, 0, sizeof *c);
+}
+
 /* the digest of `root`/`name` in `scheme` (PHD_PIN_FILE_SCHEME_ELF_LOAD: the file's own, phd_pin_fd_digest; FILE: all its
- * bytes), and whether it is an ELF file; -1 when it is no regular file or cannot be read */
-static int digest_at(const char *root, const char *name, int whole, char hex[PHD_SHA256_HEX_LEN + 1], int *elf)
+ * bytes), and whether it is an ELF file; -1 when it is no regular file or cannot be read. Each file once per `cache` */
+static int digest_at(digest_cache *cache, const char *root, const char *name, int whole, char hex[PHD_SHA256_HEX_LEN + 1],
+                     int *elf)
 {
     char rel[4096], full[8400];
     struct stat st;
+    digest_seen *seen;
     int fd, rc = -1;
     if (decode_name(name, rel, sizeof rel) != 0 || snprintf(full, sizeof full, "%s/%s", root, rel) >= (int)sizeof full)
         return -1;
-    if ((fd = open(full, O_RDONLY | O_CLOEXEC)) < 0)
-        return -1;
-    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
-        *elf = phd_pin_fd_is_elf(fd) == 1;
-        rc = whole ? phd_pin_fd_digest_file(fd, hex) : phd_pin_fd_digest(fd, hex);
+    seen = cache ? cache_slot(cache, full, whole) : NULL;
+    if (seen && seen->full) {
+        memcpy(hex, seen->hex, PHD_SHA256_HEX_LEN + 1);
+        *elf = seen->elf;
+        return seen->rc;
     }
-    close(fd);
+    hex[0] = '\0';
+    *elf = 0;
+    if ((fd = open(full, O_RDONLY | O_CLOEXEC)) >= 0) {
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+            *elf = phd_pin_fd_is_elf(fd) == 1;
+            rc = whole ? phd_pin_fd_digest_file(fd, hex) : phd_pin_fd_digest(fd, hex);
+        }
+        close(fd);
+    }
+    if (seen && (seen->full = strdup(full))) {
+        seen->whole = whole;
+        seen->rc = rc;
+        seen->elf = *elf;
+        memcpy(seen->hex, hex, PHD_SHA256_HEX_LEN + 1);
+        cache->n++;
+    }
     return rc;
 }
 
@@ -527,12 +591,12 @@ static void search_path(const pqdb_search *search, const char *format, char *dir
 typedef struct { int n; char path[64][1024]; char sha[64][PHD_SHA256_HEX_LEN + 1]; } file_list;
 
 /* whether every file of `fl` is under `root` and its whole digest is the stored one */
-static int holds_all(const char *root, const file_list *fl)
+static int holds_all(digest_cache *cache, const char *root, const file_list *fl)
 {
     for (int i = 0; i < fl->n; i++) {
         char hex[PHD_SHA256_HEX_LEN + 1];
         int elf = 0;
-        if (digest_at(root, fl->path[i], 1, hex, &elf) != 0 || strcmp(hex, fl->sha[i]))
+        if (digest_at(cache, root, fl->path[i], 1, hex, &elf) != 0 || strcmp(hex, fl->sha[i]))
             return 0;
     }
     return 1;
@@ -546,7 +610,7 @@ static int by_name(const void *a, const void *b)
 /* the installed root of a record's files: for a .clap the first directory of the search path holding `binary`, for an
  * LV2 plugin the first bundle of it (its bundles in byte order of their names) holding every file of `fl`; and those
  * files the very ones (every whole digest the stored one). 1 with the root in `out`, 0 when none */
-static int installed_root(const pqdb_search *search, const char *format, const char *binary, const file_list *fl, char *out, size_t size)
+static int installed_root(digest_cache *cache, const pqdb_search *search, const char *format, const char *binary, const file_list *fl, char *out, size_t size)
 {
     char dirs[8192], *save = NULL, *dir;
     search_path(search, format, dirs, sizeof dirs);
@@ -554,7 +618,7 @@ static int installed_root(const pqdb_search *search, const char *format, const c
         if (!strcmp(format, "clap")) {
             char hex[PHD_SHA256_HEX_LEN + 1];
             int elf = 0;
-            if (digest_at(dir, binary, 1, hex, &elf) == 0 && holds_all(dir, fl))
+            if (digest_at(cache, dir, binary, 1, hex, &elf) == 0 && holds_all(cache, dir, fl))
                 return snprintf(out, size, "%s", dir) < (int)size;
             continue;
         }
@@ -576,7 +640,7 @@ static int installed_root(const pqdb_search *search, const char *format, const c
         qsort(names, (size_t)n, sizeof *names, by_name);
         for (int i = 0; i < n && !found; i++) {
             char bundle[8400];
-            if (snprintf(bundle, sizeof bundle, "%s/%s", dir, names[i]) < (int)sizeof bundle && holds_all(bundle, fl))
+            if (snprintf(bundle, sizeof bundle, "%s/%s", dir, names[i]) < (int)sizeof bundle && holds_all(cache, bundle, fl))
                 found = snprintf(out, size, "%s", bundle) < (int)size;
         }
         for (int i = 0; i < n; i++)
@@ -595,6 +659,7 @@ static int rehash(sqlite3 *db, const char *path, const pqdb_search *search, pqdb
 {
     sqlite3_stmt *rs = NULL, *fs = NULL;
     int st = S_OK, rehashed = 0, kept = 0;
+    digest_cache cache = { NULL, 0, 0 };
     if (sqlite3_prepare_v2(db, "SELECT r.record_id, r.plugin_id, r.binary_path, p.format, p.uri FROM v1_record r "
                                "JOIN v1_plugin p ON p.plugin_id = r.plugin_id ORDER BY r.record_id", -1, &rs, NULL) != SQLITE_OK ||
         sqlite3_prepare_v2(db, "SELECT path, sha256 FROM v1_record_file WHERE record_id = ?1 AND scheme = 'file/1' ORDER BY ord",
@@ -619,7 +684,7 @@ static int rehash(sqlite3 *db, const char *path, const pqdb_search *search, pqdb
             snprintf(fl->sha[fl->n], sizeof fl->sha[0], "%s", (const char *)sqlite3_column_text(fs, 1));
             fl->n++;
         }
-        if (!fl->n || !binary || !format || !installed_root(search, format, binary, fl, root, sizeof root)) {
+        if (!fl->n || !binary || !format || !installed_root(&cache, search, format, binary, fl, root, sizeof root)) {
             free(fl);
             kept++;
             continue;
@@ -627,7 +692,7 @@ static int rehash(sqlite3 *db, const char *path, const pqdb_search *search, pqdb
         for (int i = 0; i < fl->n && st == S_OK; i++) {
             char hex[PHD_SHA256_HEX_LEN + 1];
             int elf = 0;
-            if (digest_at(root, fl->path[i], 0, hex, &elf) != 0) {
+            if (digest_at(&cache, root, fl->path[i], 0, hex, &elf) != 0) {
                 st = fail(err, S_UNREADABLE, "%s: the rehash cannot read %s/%s", path, root, fl->path[i]);
                 break;
             }
@@ -668,6 +733,7 @@ static int rehash(sqlite3 *db, const char *path, const pqdb_search *search, pqdb
 out:
     sqlite3_finalize(rs);
     sqlite3_finalize(fs);
+    cache_free(&cache);
     return st;
 }
 

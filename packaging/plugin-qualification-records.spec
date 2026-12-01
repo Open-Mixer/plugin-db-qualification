@@ -21,7 +21,7 @@
 %global qual_dir %{_datadir}/omx/qualification
 
 Name: plugin-qualification-records
-Version: 0.1.10
+Version: 0.1.11
 Release: 2026112803%{?dist}
 Summary: The qualification layer of plugin-db: records of OpenMixer plugin sets
 License: GPL-3.0-or-later
@@ -188,6 +188,10 @@ done
 %{_mandir}/man1/plugin-qualification-db-write.1*
 
 %changelog
+* Tue Dec 01 2026 Pau Aliagas <linuxnow@gmail.com> - 0.1.11-1
+- x86-64 Job measures the LV2 packages the console serves; build-package
+  follows plugin-qualify 0.20's per-cell sets (#115)
+
 * Tue Dec 01 2026 Pau Aliagas <linuxnow@gmail.com> - 0.1.10-1
 - reader: pqdb_files_scheme hands each file entry's scheme beside it;
   query --json prints it on every file, the record export on an entry

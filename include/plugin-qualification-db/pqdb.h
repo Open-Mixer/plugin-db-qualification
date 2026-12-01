@@ -86,6 +86,12 @@ int  pqdb_each(const pqdb *db, const pqdb_query *q, int (*each)(const pqdb_resul
    reader hashes nothing, the caller compares the list with what it hashed. A non-zero return of each stops the walk
    and is returned. 0, or a refusal status. */
 int  pqdb_files(const pqdb *db, const pqdb_result *r, int (*each)(const char *path, const char *sha256, void *), void *ctx);
+/* The same list with the scheme each sha256 was taken in (section 3.8): each(path, sha256, scheme, ctx), scheme "file/1"
+   or "elf-load/1"; the strings are valid until each returns. A caller compares an entry with the installed file's digest
+   in THAT scheme (phd_pin_fd_digest for elf-load/1, phd_pin_fd_digest_file for file/1). A non-zero return of each stops
+   the walk and is returned. 0, or a refusal status. Added at 0.1.10; the soname is kept. */
+int  pqdb_files_scheme(const pqdb *db, const pqdb_result *r,
+                       int (*each)(const char *path, const char *sha256, const char *scheme, void *), void *ctx);
 
 /* What the last refusal of pqdb_each said (the layer, the record, the column), or NULL; valid until the next call on the
    handle. pqdb_each refuses a figure that is not finite (a REAL of Infinity) as qualification-db.not-a-store. */

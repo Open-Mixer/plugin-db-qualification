@@ -1299,15 +1299,24 @@ int pqdb_each(const pqdb *db, const pqdb_query *q, int (*each)(const pqdb_result
     return want_base && db->base ? walk_layer((pqdb *)db, db->base, "base", shadow, q, each, ctx) : 0;
 }
 
-/* the list of the record a result is a cell of: the record_file rows in ord order (section 3.7) */
-int pqdb_files(const pqdb *db, const pqdb_result *r, int (*each)(const char *path, const char *sha256, void *), void *ctx)
+/* the list of the record a result is a cell of: the record_file rows in ord order (section 3.7), with each entry's scheme
+   (section 3.8); the caller of pqdb_files has no use for it */
+typedef struct { int (*each)(const char *, const char *, void *); void *ctx; } files_plain;
+static int files_plain_each(const char *path, const char *sha256, const char *scheme, void *ctx)
+{
+    const files_plain *p = ctx;
+    (void)scheme;
+    return p->each(path, sha256, p->ctx);
+}
+
+int pqdb_files_scheme(const pqdb *db, const pqdb_result *r, int (*each)(const char *path, const char *sha256, const char *scheme, void *), void *ctx)
 {
     sqlite3 *h = strcmp(r->layer, "user") == 0 ? db->user : db->base;
     sqlite3_stmt *st;
     int rc, ret = 0;
     if (!h)
         return 0;
-    if (sqlite3_prepare_v2(h, "SELECT f.path, f.sha256 FROM record_file f "
+    if (sqlite3_prepare_v2(h, "SELECT f.path, f.sha256, f.scheme FROM record_file f "
                            "JOIN claim cl ON cl.record_id = f.record_id JOIN plugin p ON p.plugin_id = cl.plugin_id "
                            "WHERE p.sha256 = ?1 AND p.format = ?2 AND p.uri = ?3 AND cl.offer = ?4 AND cl.host_class = ?5 "
                            "AND cl.rate = ?6 AND cl.quantum = ?7 ORDER BY f.ord", -1, &st, NULL) != SQLITE_OK)
@@ -1317,12 +1326,19 @@ int pqdb_files(const pqdb *db, const pqdb_result *r, int (*each)(const char *pat
     sqlite3_bind_text(st, 5, r->host_class, -1, SQLITE_STATIC); sqlite3_bind_int(st, 6, r->rate);
     sqlite3_bind_int(st, 7, r->quantum);
     while ((rc = sqlite3_step(st)) == SQLITE_ROW)
-        if ((ret = each((const char *)sqlite3_column_text(st, 0), (const char *)sqlite3_column_text(st, 1), ctx)) != 0)
+        if ((ret = each((const char *)sqlite3_column_text(st, 0), (const char *)sqlite3_column_text(st, 1),
+                        (const char *)sqlite3_column_text(st, 2), ctx)) != 0)
             break;
     if (ret == 0 && rc != SQLITE_DONE && rc != SQLITE_ROW)
         ret = status_of(h);
     sqlite3_finalize(st);
     return ret;
+}
+
+int pqdb_files(const pqdb *db, const pqdb_result *r, int (*each)(const char *path, const char *sha256, void *), void *ctx)
+{
+    files_plain p = { each, ctx };
+    return pqdb_files_scheme(db, r, files_plain_each, &p);
 }
 
 int pqdb_verdicts(const pqdb *db, const pqdb_result *r, int (*each)(const char *host, const pqdb_verdict *, void *), void *ctx)

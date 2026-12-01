@@ -385,9 +385,11 @@ static void record(buf *b, ctx *c, sqlite3_stmt *r)
     OBJ(b, "binary", 0, {
         LEAVES(b, r, { "path", "binary_path", 'T' }, { "sha256", "p_sha256", 'T' });
         ARR(b, "files", 1, {
-            ROWS(b, c, st, "SELECT path, sha256 FROM record_file WHERE record_id = ?1 ORDER BY ord", 1, rid, 0) {
+            /* the scheme only when it is not file/1: the field's default, left out as the writer's export leaves it (section 3.8) */
+            ROWS(b, c, st, "SELECT path, sha256, CASE WHEN scheme = 'file/1' THEN NULL ELSE scheme END AS scheme "
+                           "FROM record_file WHERE record_id = ?1 ORDER BY ord", 1, rid, 0) {
                 elem(b); bc(b, '{');
-                LEAVES(b, st, { "path", "path", 'T' }, { "sha256", "sha256", 'T' });
+                LEAVES(b, st, { "path", "path", 'T' }, { "sha256", "sha256", 'T' }, { "scheme", "scheme", 'T' });
                 bc(b, '}');
             }
         });

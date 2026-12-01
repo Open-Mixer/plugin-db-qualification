@@ -58,11 +58,12 @@ static int print_verdict(const char *host, const pqdb_verdict *v, void *ctx)
     putchar('}');
     return 0;
 }
-static int print_file(const char *path, const char *sha256, void *ctx)
+static int print_file(const char *path, const char *sha256, const char *scheme, void *ctx)
 {
     int *n = ctx;
     printf("%s{\"path\":", (*n)++ ? "," : ""); json_string(path);
     printf(",\"sha256\":"); json_string(sha256);
+    printf(",\"scheme\":"); json_string(scheme);
     putchar('}');
     return 0;
 }
@@ -81,7 +82,7 @@ static int print_result(const pqdb_result *r, void *ctx)
     for (size_t i = 0; i < sizeof words / sizeof *words; i++)
         field(words[i].name, words[i].v, &first);
     printf(",\"unpinnable\":%d,\"files\":[", r->unpinnable);
-    if (pqdb_files(p->db, r, print_file, &n) != 0 || n == 0)
+    if (pqdb_files_scheme(p->db, r, print_file, &n) != 0 || n == 0)
         p->bad = 1;
     printf("],\"rate\":%d,\"quantum\":%d", r->rate, r->quantum);
     printf(",\"outcome\":"); json_string(r->outcome);

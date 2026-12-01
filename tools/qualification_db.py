@@ -796,10 +796,36 @@ def _insert_record(cur, scope, pid, extra):
     return rid
 
 
+def as_pinned(rec):
+    """The record as the base reads its file digests (section 3.9): an entry that holds pinDigest, the elf-load/1 digest
+    of the same bytes as its file/1 sha256, is held in it, as the user layer's rehash leaves an entry (section 3.8), so the
+    base (records-db) and a layer put of a published record hold it alike, and
+    the key (binary.sha256) is the binary entry's. A pinDigest that is not an object is left for the writer to refuse;
+    its scheme and sha256 are checked as an entry's are. The file is never written."""
+    files = (rec.get("binary") or {}).get("files") if isinstance(rec.get("binary"), dict) else None
+    if not isinstance(files, list) or not any(isinstance(e, dict) and isinstance(e.get("pinDigest"), dict) for e in files):
+        return rec
+    rec = dict(rec)
+    binary = rec["binary"] = dict(rec["binary"])
+    out = []
+    for e in files:
+        if isinstance(e, dict) and isinstance(e.get("pinDigest"), dict):
+            pd = e["pinDigest"]
+            e = {k: v for k, v in e.items() if k != "pinDigest"}
+            e["sha256"], e["scheme"] = pd.get("sha256"), pd.get("scheme")
+            if e.get("path") == binary.get("path"):
+                binary["sha256"] = e["sha256"]
+        out.append(e)
+    binary["files"] = out
+    return rec
+
+
 def parse_record(checker, label, rec):
     """A record's value to its rows, refusing by name: section 3.5 (words, fields) and section 3.7 (the binary)."""
     em = Emitter(checker, label)
     scope = Scope({"record": {}, "plugin": {}})
+    if isinstance(rec, dict):
+        rec = as_pinned(rec)
     em.obj(RECORD, rec, scope, "")
     if rec["schema"] != RECORD_SCHEMA:
         em.refuse("field-unmapped", "schema", f"expected {RECORD_SCHEMA}")

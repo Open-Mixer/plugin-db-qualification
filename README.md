@@ -49,6 +49,15 @@ named for the Fedora 44 image they were measured on, and the rpi5 sets. A set st
 host class, not an operating system. Each record keeps the plugin's verdicts, its cost and latency figures, memory, real-time
 safety, and the name and hash of the probe output it judged. It keeps codes, never sentences.
 
+A qualification is kept until a new one replaces it (owner 2026-11-30): a record leaves `records/` only where another
+record holds the same class, plugin, offer and cell. `tools/record-coverage.py check <base>` names every plugin and
+cell the base holds and the tree does not, and the check workflow runs it on every pull request. The rpi5 measurement of
+2026-11-06 held several cells in each record; `tools/rpi5/split-cells.py` split it once into
+`zynthian-vangelis-grid-48000-128` (1602 records), `-48000-256` and `-96000-256` (1861 each), with nothing measured
+again and no value changed. Its samplv1 and drumkv1 records at 48000/256 and 96000/256 are retired beside their
+re-measure of 2026-11-08 (`zynthian-vangelis-48000-256`, `-96000-256`). `tools/check-records.py` refuses a record of
+several cells by name.
+
 ### The record key
 
 A record is the judgement of one plugin binary under one offer on one machine class. Its key is:

@@ -36,7 +36,11 @@ from sibling_contract import contract_dir, remove  # noqa: E402
 RECORDS = os.path.join(REPO, "records")
 HEADER = os.path.join(REPO, "include", "plugin-qualification-db", "pqdb.h")
 X86 = ("x86-64", "fedora44-48000-512")
-LV2 = ("rpi5", "zynthian-vangelis")
+# the rpi5 measurement of 2026-11-06, one set per cell since 2026-11-30 (tools/rpi5/split-cells.py), in the grid order its
+# records held before the split
+RPI5_CELLS = ("zynthian-vangelis-grid-48000-256", "zynthian-vangelis-grid-96000-256",
+              "zynthian-vangelis-grid-48000-128")
+LV2 = ("rpi5", RPI5_CELLS[0])
 
 
 def tearDownModule():
@@ -84,16 +88,20 @@ def without_sentences(rec):
     return rec
 
 
-def first_record(src=X86, predicate=lambda r: True):
+def first_record(src=X86, predicate=lambda r: True, published=False):
     """(record, offer, host class) of the first record of a real set that satisfies the predicate, in the form of section
     3.7: a CLAP record's binary.path is its file's own name and its hostExtensions are the probe output's list (a
-    crashed or timed-out probe offered none, and the record gets none)."""
+    crashed or timed-out probe offered none, and the record gets none). The record is as plugin-qualify writes it,
+    without the published sets' pinDigest (section 3.9), unless `published`."""
     cls, set_ = src
     d = os.path.join(RECORDS, cls, set_)
     for f in sorted(os.listdir(d), key=os.fsencode):
         if not f.endswith(".qualification.json"):
             continue
         rec = load(os.path.join(d, f))
+        if not published:
+            for e in rec["binary"]["files"]:
+                e.pop("pinDigest", None)
         if rec["plugin"]["format"] == "clap":
             rec["binary"]["path"] = rec["binary"]["files"][0]["path"]
             offer = load(os.path.join(d, rec["probe"]["file"]))["offer"]
@@ -105,6 +113,19 @@ def first_record(src=X86, predicate=lambda r: True):
     raise AssertionError(f"no record of {src} satisfies the predicate")
 
 
+def multi_cell(rec):
+    """The record as a plugin-qualify run writes it to a user layer, every cell it measured in one record: its cells of
+    the rpi5 per-cell sets joined back in their old grid order."""
+    name = rec["probe"]["file"][: -len(".probe.json")] + ".qualification.json"
+    rec, grid = copy.deepcopy(rec), []
+    for s in RPI5_CELLS:
+        p = os.path.join(RECORDS, "rpi5", s, name)
+        if os.path.isfile(p):
+            grid += load(p)["measurements"]["grid"]
+    rec["measurements"]["grid"] = grid
+    return rec
+
+
 class Layer(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="pdq-layer-")
@@ -112,7 +133,8 @@ class Layer(unittest.TestCase):
         self.root = os.path.join(self.tmp, "qualification")
         self.db = os.path.join(self.root, "qualification.sqlite")
         self.rec, self.offer, self.cls = first_record(
-            LV2, lambda r: r["plugin"]["format"] == "clap" and len(r["measurements"]["grid"]) > 1)
+            LV2, lambda r: r["plugin"]["format"] == "clap" and len(multi_cell(r)["measurements"]["grid"]) > 1)
+        self.rec = multi_cell(self.rec)
 
     def put(self, rec=None, scope="user", offer=None, cls=None, root=None):
         return q.put(rec if rec is not None else self.rec, scope=scope, offer=offer or self.offer, host_class=cls or self.cls,
@@ -281,6 +303,19 @@ class LatencyAndRules(Layer):
             self.put(rec, offer=offer, cls=cls)
         self.assertEqual(cm.exception.name, "word-unknown")
         self.assertIn("adapter.host", str(cm.exception))
+
+    def test_39_a_published_record_with_a_pin_digest_is_stored_in_its_elf_load_digest_and_the_key_follows(self):
+        """spec 3.9: the writer takes a published record as it is, pinDigest beside file/1 (test_pool_round_trip.sh puts
+        one), and holds the entry in its elf-load/1 digest, as records-db does; the key is the binary entry's"""
+        rec, offer, cls = first_record(LV2, lambda r: any(
+            "pinDigest" in e and e["path"] == r["binary"]["path"] for e in r["binary"]["files"]), published=True)
+        self.put(rec, offer=offer, cls=cls)
+        want = [(e["path"], e["pinDigest"]["scheme"], e["pinDigest"]["sha256"]) if "pinDigest" in e
+                else (e["path"], q.FILE_SCHEME_WHOLE, e["sha256"]) for e in rec["binary"]["files"]]
+        self.assertEqual(self.rows("SELECT path, scheme, sha256 FROM record_file ORDER BY ord"), want)
+        key = next(e["pinDigest"]["sha256"] for e in rec["binary"]["files"] if e["path"] == rec["binary"]["path"])
+        self.assertNotEqual(key, rec["binary"]["sha256"])
+        self.assertEqual(self.rows("SELECT sha256 FROM plugin"), [(key,)])
 
     def test_a_file_scheme_is_one_of_pin_h_and_another_is_refused_by_name(self):
         """spec 3.8: the DDL holds a scheme's shape only (no word list), so the writer is what refuses a scheme pin.h

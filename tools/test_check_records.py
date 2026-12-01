@@ -121,6 +121,31 @@ class ComparisonRecords(unittest.TestCase):
         self.assertIn("a.default.qualification.json", found[0])
         self.assertIn("/usr/lib/clap/a.clap/Contents/x86_64-linux/a.so", found[0])
 
+    def pin_digest(self, entry):
+        rec = json.load(open(os.path.join(self.set, "a.default.qualification.json")))
+        rec["binary"]["files"][0].update(entry)
+        self.write("a.default.qualification.json", rec)
+        return [p for p in self.problems() if "pindigest" in p]
+
+    def test_a_pin_digest_of_elf_load_on_a_file_entry_passes(self):
+        """Section 3.9: an ELF entry keeps its file/1 sha256 and may hold its elf-load/1 digest beside it."""
+        self.assertEqual(self.pin_digest({"pinDigest": {"scheme": "elf-load/1", "sha256": "1" * 64}}), [])
+        self.assertEqual(self.problems(), [])
+
+    def test_a_pin_digest_not_of_its_shape_is_refused_by_name(self):
+        for pd in ({"scheme": "file/1", "sha256": "1" * 64}, {"scheme": "elf-load/1", "sha256": "1" * 63},
+                   {"scheme": "elf-load/1"}, {"scheme": "elf-load/1", "sha256": "1" * 64, "more": 1}, "1" * 64):
+            with self.subTest(pinDigest=pd):
+                found = self.pin_digest({"pinDigest": pd})
+                self.assertEqual(len(found), 1, self.problems())
+                self.assertIn("pindigest-shape", found[0])
+                self.assertIn("a.default.qualification.json", found[0])
+
+    def test_a_pin_digest_on_an_entry_already_elf_load_is_refused_by_name(self):
+        found = self.pin_digest({"scheme": "elf-load/1", "pinDigest": {"scheme": "elf-load/1", "sha256": "1" * 64}})
+        self.assertEqual(len(found), 1, self.problems())
+        self.assertIn("pindigest-shape", found[0])
+
     def test_comparison_records_need_their_summary(self):
         os.remove(os.path.join(self.set, check.SUMMARY))
         self.assertTrue(any("is missing, and the set holds 2 comparison records" in p for p in self.problems()))
@@ -330,9 +355,24 @@ class OneCellSets(unittest.TestCase):
         self.add_record("c", [])
         self.assertTrue(any("c.default.qualification.json: measured no cell, not 48000/512" in p for p in self.problems()))
 
-    def test_a_record_that_also_measured_other_cells_passes(self):
+    def test_a_multi_cell_record_is_refused_by_name(self):
         self.add_record("d", [(48000, 256), (48000, 512)])
-        self.assertEqual(self.problems(), [])
+        self.assertIn(f"{self.set}/d.default.qualification.json: multi-cell record: one set per cell since 2026-11-16 "
+                      "(it measured 48000/256, 48000/512)", self.problems())
+
+    def test_a_multi_cell_record_is_refused_in_a_set_that_names_no_cell(self):
+        # the shape of records/rpi5/zynthian-vangelis before its conversion: no cell in the name, several in each record
+        old = os.path.join(self.tmp.name, "rpi5", "zynthian-vangelis")
+        os.makedirs(old)
+        for n in os.listdir(self.set):
+            with open(os.path.join(self.set, n), "rb") as f, open(os.path.join(old, n), "wb") as g:
+                g.write(f.read())
+        with open(os.path.join(old, "provenance.json"), "w", encoding="utf-8") as f:
+            json.dump({**self.prov, "set": "zynthian-vangelis", "hostClass": "rpi5", "grid": "48000/256,96000/256",
+                       "package": {"name": "plugin-db-qualification-rpi5-zynthian-vangelis"}}, f)
+        self.set = old
+        self.add_record("e", [(48000, 256), (96000, 256)])
+        self.assertTrue(any("e.default.qualification.json: multi-cell record: one set per cell since" in p for p in self.problems()))
 
     def test_the_provenance_names_the_cell(self):
         self.write("provenance.json", {**self.prov, "grid": "96000/256"})

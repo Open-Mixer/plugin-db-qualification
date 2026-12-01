@@ -671,55 +671,35 @@ out:
     return st;
 }
 
-/* the user layer at `from`, taken to PQDB_SCHEMA_VERSION in place, as tools/qualification_db.py migrate does it: a
- * backup copy beside it (<layer>.user_version-<from>), then in one transaction every table T moved aside to v1_T and
- * given the columns of the new T it lacks, the step run over the v1_ tables, the DDL run, every row copied column by
- * column, the v1_ tables dropped, and the foreign keys, the store and every word checked against the installed domains
- * before COMMIT; any failure rolls back and leaves the layer as it was */
-static int migrate_user(const char *path, int from, const char *cdir, const pqdb_search *search, pqdb_error *err)
+/* the step of a layer at `from` to PQDB_SCHEMA_VERSION, NULL for none */
+static const char *step_of(int from)
 {
-    const char *step = PQDB_SCHEMA_VERSION != 4 ? NULL : from == 1 ? PQDB_MIGRATION_1_TO_4 : from == 2 ? PQDB_MIGRATION_2_TO_4
-                     : from == 3 ? PQDB_MIGRATION_3_TO_4 : NULL;
-    char bak[4200];
-    sqlite3 *db = NULL, *copy = NULL, *mem = NULL;
-    sqlite3_backup *b;
+    return PQDB_SCHEMA_VERSION != 4 ? NULL : from == 1 ? PQDB_MIGRATION_1_TO_4 : from == 2 ? PQDB_MIGRATION_2_TO_4
+         : from == 3 ? PQDB_MIGRATION_3_TO_4 : NULL;
+}
+
+/* a layer at `from` taken to PQDB_SCHEMA_VERSION over the open handle `db`, as tools/qualification_db.py migrate does
+ * it: in one transaction every table T moved aside to v1_T and given the columns of the new T it lacks, the step run over
+ * the v1_ tables, the DDL run, every row copied column by column, the v1_ tables dropped, and the foreign keys, the store
+ * (a `user` layer's or the base's) and every word checked against the installed domains before COMMIT; any failure rolls
+ * back and leaves the layer as it was. `path` names the layer in what is said */
+static int migrate_db(sqlite3 *db, const char *path, int from, int user, const char *cdir, const pqdb_search *search,
+                      pqdb_error *err)
+{
+    const char *step = step_of(from);
+    sqlite3 *mem = NULL;
     domains ds;
     names old, tables, drop;
     int st, v = 0, got = 0, rc;
     if (!step)
         return fail(err, S_SCHEMA_OTHER, "%s: user_version %d, this reader reads %d and has no migration from %d", path,
                     from, PQDB_SCHEMA_VERSION, from);
-    if (snprintf(bak, sizeof bak, "%s.user_version-%d", path, from) >= (int)sizeof bak)
-        return fail(err, S_UNREADABLE, "%s: the path is too long", path);
     if (sqlite3_open_v2(":memory:", &mem, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK ||
         sqlite3_exec(mem, PQDB_DDL, NULL, NULL, NULL) != SQLITE_OK ||
         names_of(mem, "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY rowid", &tables)) {
         sqlite3_close(mem);
         return fail(err, S_UNREADABLE, "%s: the reader's DDL does not build", path);
     }
-    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
-        st = fail(err, S_SCHEMA_OTHER, "%s: user_version %d, and this reader cannot open it to migrate it to %d: %s "
-                  "(its writer migrates it)", path, from, PQDB_SCHEMA_VERSION, db ? sqlite3_errmsg(db) : "out of memory");
-        sqlite3_close(db);
-        sqlite3_close(mem);
-        return st;
-    }
-    sqlite3_extended_result_codes(db, 1);
-    sqlite3_busy_timeout(db, BUSY_MS);
-    if (sqlite3_open_v2(bak, &copy, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL) != SQLITE_OK ||
-        !(b = sqlite3_backup_init(copy, "main", db, "main"))) {
-        st = fail(err, S_UNREADABLE, "%s: cannot write the backup %s: %s", path, bak, sqlite3_errmsg(copy));
-        sqlite3_close(copy);
-        goto out;
-    }
-    rc = sqlite3_backup_step(b, -1);
-    sqlite3_backup_finish(b);
-    if (rc != SQLITE_DONE) {
-        st = fail(err, S_UNREADABLE, "%s: cannot write the backup %s: %s", path, bak, sqlite3_errmsg(copy));
-        sqlite3_close(copy);
-        goto out;
-    }
-    sqlite3_close(copy);
     if ((st = exec_sql(db, "PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON; BEGIN EXCLUSIVE", path,
                        "cannot begin the migration", err)) != S_OK)
         goto out;
@@ -827,7 +807,7 @@ static int migrate_user(const char *path, int from, const char *cdir, const pqdb
             goto rollback;
         }
     }
-    if ((st = check_store(db, path, 1, err)) != S_OK || (st = open_domains(db, path, cdir, &ds, err)) != S_OK)
+    if ((st = check_store(db, path, user, err)) != S_OK || (st = open_domains(db, path, cdir, &ds, err)) != S_OK)
         goto rollback;
     st = check_words(db, path, &ds, err);
     domains_close(&ds);
@@ -839,9 +819,84 @@ static int migrate_user(const char *path, int from, const char *cdir, const pqdb
 rollback:
     sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
 out:
-    sqlite3_close(db);
     sqlite3_close(mem);
     return st;
+}
+
+/* the user layer at `from`, taken to PQDB_SCHEMA_VERSION in place: a backup copy beside it (<layer>.user_version-<from>),
+ * then migrate_db over the file */
+static int migrate_user(const char *path, int from, const char *cdir, const pqdb_search *search, pqdb_error *err)
+{
+    char bak[4200];
+    sqlite3 *db = NULL, *copy = NULL;
+    sqlite3_backup *b;
+    int st, rc;
+    if (!step_of(from))
+        return fail(err, S_SCHEMA_OTHER, "%s: user_version %d, this reader reads %d and has no migration from %d", path,
+                    from, PQDB_SCHEMA_VERSION, from);
+    if (snprintf(bak, sizeof bak, "%s.user_version-%d", path, from) >= (int)sizeof bak)
+        return fail(err, S_UNREADABLE, "%s: the path is too long", path);
+    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
+        st = fail(err, S_SCHEMA_OTHER, "%s: user_version %d, and this reader cannot open it to migrate it to %d: %s "
+                  "(its writer migrates it)", path, from, PQDB_SCHEMA_VERSION, db ? sqlite3_errmsg(db) : "out of memory");
+        sqlite3_close(db);
+        return st;
+    }
+    sqlite3_extended_result_codes(db, 1);
+    sqlite3_busy_timeout(db, BUSY_MS);
+    if (sqlite3_open_v2(bak, &copy, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL) != SQLITE_OK ||
+        !(b = sqlite3_backup_init(copy, "main", db, "main"))) {
+        st = fail(err, S_UNREADABLE, "%s: cannot write the backup %s: %s", path, bak, sqlite3_errmsg(copy));
+        sqlite3_close(copy);
+        sqlite3_close(db);
+        return st;
+    }
+    rc = sqlite3_backup_step(b, -1);
+    sqlite3_backup_finish(b);
+    if (rc != SQLITE_DONE) {
+        st = fail(err, S_UNREADABLE, "%s: cannot write the backup %s: %s", path, bak, sqlite3_errmsg(copy));
+        sqlite3_close(copy);
+        sqlite3_close(db);
+        return st;
+    }
+    sqlite3_close(copy);
+    st = migrate_db(db, path, from, 1, cdir, search, err);
+    sqlite3_close(db);
+    return st;
+}
+
+/* a base at `from`, older than the reader (spec section 3.6, #122): its open handle `file` copied into an in-memory
+ * database and migrated there, never on disk (the base is read-only, the records package's); *out the copy at
+ * PQDB_SCHEMA_VERSION, which the open reads as the base */
+static int migrate_base(sqlite3 *file, const char *path, int from, const char *cdir, const pqdb_search *search,
+                        sqlite3 **out, pqdb_error *err)
+{
+    sqlite3 *mem = NULL;
+    sqlite3_backup *b;
+    int st, rc;
+    *out = NULL;
+    if (sqlite3_open_v2(":memory:", &mem, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK ||
+        !(b = sqlite3_backup_init(mem, "main", file, "main"))) {
+        st = fail(err, S_UNREADABLE, "%s: cannot copy it to migrate it from %d to %d: %s", path, from, PQDB_SCHEMA_VERSION,
+                  mem ? sqlite3_errmsg(mem) : "out of memory");
+        sqlite3_close(mem);
+        return st;
+    }
+    rc = sqlite3_backup_step(b, -1);
+    sqlite3_backup_finish(b);
+    if (rc != SQLITE_DONE) {
+        st = fail(err, S_UNREADABLE, "%s: cannot copy it to migrate it from %d to %d: %s", path, from, PQDB_SCHEMA_VERSION,
+                  sqlite3_errmsg(mem));
+        sqlite3_close(mem);
+        return st;
+    }
+    sqlite3_extended_result_codes(mem, 1);
+    if ((st = migrate_db(mem, path, from, 0, cdir, search, err)) != S_OK) {
+        sqlite3_close(mem);
+        return st;
+    }
+    *out = mem;
+    return S_OK;
 }
 
 /* ---- the files as opened (pqdb_changed) ---- */
@@ -945,6 +1000,14 @@ static int open_internal(const char *base, const char *user, const char *cdir, c
     stamps_of(db, db->seen);
     if (have_base && (st = open_layer(base, 0, &db->base, &vb, err)) != S_OK)
         goto bad;
+    if (db->base && vb > 0 && vb < PQDB_SCHEMA_VERSION) {   /* an older base is migrated in memory, its file untouched */
+        sqlite3 *mem;
+        if ((st = migrate_base(db->base, base, vb, cdir, search, &mem, err)) != S_OK)
+            goto bad;
+        sqlite3_close(db->base);
+        db->base = mem;
+        vb = PQDB_SCHEMA_VERSION;
+    }
     if (user) {
         if (exists(user, &e)) {
             if ((st = open_layer(user, 1, &db->user, &vu, err)) != S_OK)

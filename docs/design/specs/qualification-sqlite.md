@@ -1031,6 +1031,35 @@ record of today); plugin-qualify writes `elf-load/1` for an ELF file from the re
 own digest (owed by plugin-qualify: its `fileSha256`, `digestFiles` and `hostd-pin-files.ts` take the whole file
 today).
 
+### 3.9 The published records' `elf-load/1` digest, beside their `file/1` one
+
+**The ruling** (owner, 2026-11-30, issue #119): the published records gain the `elf-load/1` digest of the very
+binaries they were measured on, beside the `file/1` digest each entry keeps, so the base database (built from
+`records/`) matches a debug-only rebuild as a rehashed user layer does (section 3.8). Migrate, keep old: no record is
+dropped or measured again, and no figure changes.
+
+**The field.** An entry of `binary.files[]` whose digest is `file/1` (no `scheme`, or `scheme` `file/1`) and whose file
+is an ELF file MAY hold `pinDigest`, the digest `pin.h`'s `phd_pin_fd_digest` takes of the same bytes:
+`{"scheme": "elf-load/1", "sha256": "<64 hex>"}`. The entry's `sha256` stays the whole file's, so the key
+(`binary.sha256`, section 3.7), every record file name and every stem are unchanged. An entry of a non-ELF file holds
+none (its pin digest IS its `file/1` one); an entry already `elf-load/1` holds none. `tools/check-records.py` refuses a
+`pinDigest` that is not that shape and one on an entry that is not `file/1`.
+
+**Where it comes from.** `tools/elf-load-records.py`, once (and again for a set added later with `file/1` entries
+only): an INDEX of candidate files, each read by plugin-db's own `tests/pin_digest` (`<scheme> <digest> <file/1> <path>`,
+from `pin.h`; no second implementation), maps a `file/1` digest to its scheme and pin digest; a record gains
+`pinDigest` on its ELF entries only when EVERY entry's `file/1` digest is in the index, so the bytes are the very ones
+measured and a record holds it for all its ELF files or for none. The candidates are the packages the sets were
+measured on: for x86-64, the provenance's packages from the repositories it names; for rpi5, the Zynthian image's
+plugin files on the Pi, read in place. A record whose files are not all found keeps `file/1` only and is never
+dropped. The tool's `verify` holds that the records differ from a base revision only by `pinDigest` fields.
+
+**The base.** `tools/records-db.py` reads a record with `pinDigest` as the rehash leaves a user record (section 3.8):
+each such entry is stored as `scheme` `elf-load/1`, `sha256` the `pinDigest`'s, and the key becomes the binary entry's
+new digest. The `file/1` digest of such an entry is not stored (the store holds one digest per entry, in its scheme);
+the record file keeps it. The round trip compares the export with the record as the base reads it. The writer's `put`
+takes plugin-qualify's records, which state the scheme themselves, and refuses `pinDigest` as a field no column holds.
+
 ## 4. Merge semantics
 
 - **Per whole record.** A reader's result is one record at one cell. The SHADOW KEY is (`sha256`, `format`, `uri`,

@@ -11,6 +11,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # a fresh run on a pull request's head: the wave's line check dispatches this workflow on the lane branch
+  # (gh workflow run check.yml --ref <branch>). A dispatch off main checks what a pull request into devel checks.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -57,9 +60,10 @@ jobs:
       # owner 2026-11-30, "keep the qualifications until we have new ones": a pull request may move, split or retire a
       # record only where another record holds the same class, plugin, offer and cell (tools/record-coverage.py)
       - name: no plugin loses its record at a cell without a replacement
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
         env:
-          BASE: ${{ github.base_ref }}
+          # a dispatch off main compares against devel, the base of a wave line's pull request
+          BASE: ${{ github.base_ref || 'devel' }}
         run: |
           git fetch --no-tags --depth=1 origin "$BASE"
           python3 tools/record-coverage.py check FETCH_HEAD
@@ -125,7 +129,8 @@ jobs:
       # an ordinary run builds against the channel: refuse an omx package from the staging channel
       - name: Every omx package comes from the channel
         env:
-          DEVEL_PR: ${{ startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel' }}
+          # a dispatch off main reads the devel channel above too (add-openmixer, the step before)
+          DEVEL_PR: ${{ (startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main') }}
         run: |
           set -euo pipefail
           dnf repoquery --installed --qf '%{name} %{version} %{from_repo}\n' 'omx-*' 'libomx-*' | tee /tmp/from-repo
@@ -152,8 +157,9 @@ jobs:
     timeout-minutes: 15
     env:
       PDQ_SIBLINGS: ${{ github.workspace }}/siblings
-      # the owners' words of the branch this change lands on: a pull request into devel reads the siblings' devel
-      PDQ_REF: origin/${{ github.base_ref || github.ref_name }}
+      # the owners' words of the branch this change lands on: a pull request into devel reads the siblings' devel, and so
+      # does a dispatch off main (its lane branch is no sibling's); a push to main reads main
+      PDQ_REF: origin/${{ github.base_ref || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'devel') || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -181,8 +187,9 @@ jobs:
     timeout-minutes: 30
     env:
       PDQ_SIBLINGS: ${{ github.workspace }}/siblings
-      # the owners' words of the branch this change lands on: a pull request into devel reads the siblings' devel
-      PDQ_REF: origin/${{ github.base_ref || github.ref_name }}
+      # the owners' words of the branch this change lands on: a pull request into devel reads the siblings' devel, and so
+      # does a dispatch off main (its lane branch is no sibling's); a push to main reads main
+      PDQ_REF: origin/${{ github.base_ref || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'devel') || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4

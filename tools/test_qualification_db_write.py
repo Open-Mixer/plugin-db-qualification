@@ -300,6 +300,19 @@ class LatencyAndRules(Layer):
         self.assertEqual(cm.exception.name, "word-unknown")
         self.assertIn("adapter.host", str(cm.exception))
 
+    def test_39_a_published_record_with_a_pin_digest_is_stored_in_its_elf_load_digest_and_the_key_follows(self):
+        """spec 3.9: the writer takes a published record as it is, pinDigest beside file/1 (test_pool_round_trip.sh puts
+        one), and holds the entry in its elf-load/1 digest, as records-db does; the key is the binary entry's"""
+        rec, offer, cls = first_record(LV2, lambda r: any(
+            "pinDigest" in e and e["path"] == r["binary"]["path"] for e in r["binary"]["files"]))
+        self.put(rec, offer=offer, cls=cls)
+        want = [(e["path"], e["pinDigest"]["scheme"], e["pinDigest"]["sha256"]) if "pinDigest" in e
+                else (e["path"], q.FILE_SCHEME_WHOLE, e["sha256"]) for e in rec["binary"]["files"]]
+        self.assertEqual(self.rows("SELECT path, scheme, sha256 FROM record_file ORDER BY ord"), want)
+        key = next(e["pinDigest"]["sha256"] for e in rec["binary"]["files"] if e["path"] == rec["binary"]["path"])
+        self.assertNotEqual(key, rec["binary"]["sha256"])
+        self.assertEqual(self.rows("SELECT sha256 FROM plugin"), [(key,)])
+
     def test_a_file_scheme_is_one_of_pin_h_and_another_is_refused_by_name(self):
         """spec 3.8: the DDL holds a scheme's shape only (no word list), so the writer is what refuses a scheme pin.h
         does not name"""

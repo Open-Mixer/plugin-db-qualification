@@ -18,6 +18,7 @@
 #include <math.h>
 #include <pwd.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -479,22 +480,85 @@ static int decode_name(const char *in, char *out, size_t size)
     return 0;
 }
 
+/* the digests one rehash has taken, by full path and scheme: an LV2 record's files are looked for in every bundle of the
+ * search path, so one manifest.ttl would be hashed once per record of the layer (a base of 5,328 records took 9 s on a
+ * desk); within one migration a file is taken as it was the first time it was read (#122) */
+typedef struct { char *full; int whole, rc, elf; char hex[PHD_SHA256_HEX_LEN + 1]; } digest_seen;
+typedef struct { digest_seen *slot; size_t cap, n; } digest_cache;
+
+static uint64_t fnv(const char *s, int whole)
+{
+    uint64_t h = 1469598103934665603ULL ^ (uint64_t)whole;
+    for (; *s; s++)
+        h = (h ^ (unsigned char)*s) * 1099511628211ULL;
+    return h;
+}
+
+/* the slot of `full` in `scheme`, an empty one where it would go; NULL when the table cannot grow */
+static digest_seen *cache_slot(digest_cache *c, const char *full, int whole)
+{
+    if (c->n * 2 >= c->cap) {
+        size_t cap = c->cap ? c->cap * 2 : 1024;
+        digest_seen *slot = calloc(cap, sizeof *slot);
+        if (!slot)
+            return NULL;
+        for (size_t i = 0; i < c->cap; i++)
+            if (c->slot[i].full) {
+                size_t k = fnv(c->slot[i].full, c->slot[i].whole) & (cap - 1);
+                while (slot[k].full)
+                    k = (k + 1) & (cap - 1);
+                slot[k] = c->slot[i];
+            }
+        free(c->slot);
+        c->slot = slot;
+        c->cap = cap;
+    }
+    for (size_t k = fnv(full, whole) & (c->cap - 1);; k = (k + 1) & (c->cap - 1))
+        if (!c->slot[k].full || (c->slot[k].whole == whole && !strcmp(c->slot[k].full, full)))
+            return &c->slot[k];
+}
+
+static void cache_free(digest_cache *c)
+{
+    for (size_t i = 0; i < c->cap; i++)
+        free(c->slot[i].full);
+    free(c->slot);
+    memset(c, 0, sizeof *c);
+}
+
 /* the digest of `root`/`name` in `scheme` (PHD_PIN_FILE_SCHEME_ELF_LOAD: the file's own, phd_pin_fd_digest; FILE: all its
- * bytes), and whether it is an ELF file; -1 when it is no regular file or cannot be read */
-static int digest_at(const char *root, const char *name, int whole, char hex[PHD_SHA256_HEX_LEN + 1], int *elf)
+ * bytes), and whether it is an ELF file; -1 when it is no regular file or cannot be read. Each file once per `cache` */
+static int digest_at(digest_cache *cache, const char *root, const char *name, int whole, char hex[PHD_SHA256_HEX_LEN + 1],
+                     int *elf)
 {
     char rel[4096], full[8400];
     struct stat st;
+    digest_seen *seen;
     int fd, rc = -1;
     if (decode_name(name, rel, sizeof rel) != 0 || snprintf(full, sizeof full, "%s/%s", root, rel) >= (int)sizeof full)
         return -1;
-    if ((fd = open(full, O_RDONLY | O_CLOEXEC)) < 0)
-        return -1;
-    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
-        *elf = phd_pin_fd_is_elf(fd) == 1;
-        rc = whole ? phd_pin_fd_digest_file(fd, hex) : phd_pin_fd_digest(fd, hex);
+    seen = cache ? cache_slot(cache, full, whole) : NULL;
+    if (seen && seen->full) {
+        memcpy(hex, seen->hex, PHD_SHA256_HEX_LEN + 1);
+        *elf = seen->elf;
+        return seen->rc;
     }
-    close(fd);
+    hex[0] = '\0';
+    *elf = 0;
+    if ((fd = open(full, O_RDONLY | O_CLOEXEC)) >= 0) {
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+            *elf = phd_pin_fd_is_elf(fd) == 1;
+            rc = whole ? phd_pin_fd_digest_file(fd, hex) : phd_pin_fd_digest(fd, hex);
+        }
+        close(fd);
+    }
+    if (seen && (seen->full = strdup(full))) {
+        seen->whole = whole;
+        seen->rc = rc;
+        seen->elf = *elf;
+        memcpy(seen->hex, hex, PHD_SHA256_HEX_LEN + 1);
+        cache->n++;
+    }
     return rc;
 }
 
@@ -527,12 +591,12 @@ static void search_path(const pqdb_search *search, const char *format, char *dir
 typedef struct { int n; char path[64][1024]; char sha[64][PHD_SHA256_HEX_LEN + 1]; } file_list;
 
 /* whether every file of `fl` is under `root` and its whole digest is the stored one */
-static int holds_all(const char *root, const file_list *fl)
+static int holds_all(digest_cache *cache, const char *root, const file_list *fl)
 {
     for (int i = 0; i < fl->n; i++) {
         char hex[PHD_SHA256_HEX_LEN + 1];
         int elf = 0;
-        if (digest_at(root, fl->path[i], 1, hex, &elf) != 0 || strcmp(hex, fl->sha[i]))
+        if (digest_at(cache, root, fl->path[i], 1, hex, &elf) != 0 || strcmp(hex, fl->sha[i]))
             return 0;
     }
     return 1;
@@ -546,7 +610,7 @@ static int by_name(const void *a, const void *b)
 /* the installed root of a record's files: for a .clap the first directory of the search path holding `binary`, for an
  * LV2 plugin the first bundle of it (its bundles in byte order of their names) holding every file of `fl`; and those
  * files the very ones (every whole digest the stored one). 1 with the root in `out`, 0 when none */
-static int installed_root(const pqdb_search *search, const char *format, const char *binary, const file_list *fl, char *out, size_t size)
+static int installed_root(digest_cache *cache, const pqdb_search *search, const char *format, const char *binary, const file_list *fl, char *out, size_t size)
 {
     char dirs[8192], *save = NULL, *dir;
     search_path(search, format, dirs, sizeof dirs);
@@ -554,7 +618,7 @@ static int installed_root(const pqdb_search *search, const char *format, const c
         if (!strcmp(format, "clap")) {
             char hex[PHD_SHA256_HEX_LEN + 1];
             int elf = 0;
-            if (digest_at(dir, binary, 1, hex, &elf) == 0 && holds_all(dir, fl))
+            if (digest_at(cache, dir, binary, 1, hex, &elf) == 0 && holds_all(cache, dir, fl))
                 return snprintf(out, size, "%s", dir) < (int)size;
             continue;
         }
@@ -576,7 +640,7 @@ static int installed_root(const pqdb_search *search, const char *format, const c
         qsort(names, (size_t)n, sizeof *names, by_name);
         for (int i = 0; i < n && !found; i++) {
             char bundle[8400];
-            if (snprintf(bundle, sizeof bundle, "%s/%s", dir, names[i]) < (int)sizeof bundle && holds_all(bundle, fl))
+            if (snprintf(bundle, sizeof bundle, "%s/%s", dir, names[i]) < (int)sizeof bundle && holds_all(cache, bundle, fl))
                 found = snprintf(out, size, "%s", bundle) < (int)size;
         }
         for (int i = 0; i < n; i++)
@@ -595,6 +659,7 @@ static int rehash(sqlite3 *db, const char *path, const pqdb_search *search, pqdb
 {
     sqlite3_stmt *rs = NULL, *fs = NULL;
     int st = S_OK, rehashed = 0, kept = 0;
+    digest_cache cache = { NULL, 0, 0 };
     if (sqlite3_prepare_v2(db, "SELECT r.record_id, r.plugin_id, r.binary_path, p.format, p.uri FROM v1_record r "
                                "JOIN v1_plugin p ON p.plugin_id = r.plugin_id ORDER BY r.record_id", -1, &rs, NULL) != SQLITE_OK ||
         sqlite3_prepare_v2(db, "SELECT path, sha256 FROM v1_record_file WHERE record_id = ?1 AND scheme = 'file/1' ORDER BY ord",
@@ -619,7 +684,7 @@ static int rehash(sqlite3 *db, const char *path, const pqdb_search *search, pqdb
             snprintf(fl->sha[fl->n], sizeof fl->sha[0], "%s", (const char *)sqlite3_column_text(fs, 1));
             fl->n++;
         }
-        if (!fl->n || !binary || !format || !installed_root(search, format, binary, fl, root, sizeof root)) {
+        if (!fl->n || !binary || !format || !installed_root(&cache, search, format, binary, fl, root, sizeof root)) {
             free(fl);
             kept++;
             continue;
@@ -627,7 +692,7 @@ static int rehash(sqlite3 *db, const char *path, const pqdb_search *search, pqdb
         for (int i = 0; i < fl->n && st == S_OK; i++) {
             char hex[PHD_SHA256_HEX_LEN + 1];
             int elf = 0;
-            if (digest_at(root, fl->path[i], 0, hex, &elf) != 0) {
+            if (digest_at(&cache, root, fl->path[i], 0, hex, &elf) != 0) {
                 st = fail(err, S_UNREADABLE, "%s: the rehash cannot read %s/%s", path, root, fl->path[i]);
                 break;
             }
@@ -668,58 +733,39 @@ static int rehash(sqlite3 *db, const char *path, const pqdb_search *search, pqdb
 out:
     sqlite3_finalize(rs);
     sqlite3_finalize(fs);
+    cache_free(&cache);
     return st;
 }
 
-/* the user layer at `from`, taken to PQDB_SCHEMA_VERSION in place, as tools/qualification_db.py migrate does it: a
- * backup copy beside it (<layer>.user_version-<from>), then in one transaction every table T moved aside to v1_T and
- * given the columns of the new T it lacks, the step run over the v1_ tables, the DDL run, every row copied column by
- * column, the v1_ tables dropped, and the foreign keys, the store and every word checked against the installed domains
- * before COMMIT; any failure rolls back and leaves the layer as it was */
-static int migrate_user(const char *path, int from, const char *cdir, const pqdb_search *search, pqdb_error *err)
+/* the step of a layer at `from` to PQDB_SCHEMA_VERSION, NULL for none */
+static const char *step_of(int from)
 {
-    const char *step = PQDB_SCHEMA_VERSION != 4 ? NULL : from == 1 ? PQDB_MIGRATION_1_TO_4 : from == 2 ? PQDB_MIGRATION_2_TO_4
-                     : from == 3 ? PQDB_MIGRATION_3_TO_4 : NULL;
-    char bak[4200];
-    sqlite3 *db = NULL, *copy = NULL, *mem = NULL;
-    sqlite3_backup *b;
+    return PQDB_SCHEMA_VERSION != 4 ? NULL : from == 1 ? PQDB_MIGRATION_1_TO_4 : from == 2 ? PQDB_MIGRATION_2_TO_4
+         : from == 3 ? PQDB_MIGRATION_3_TO_4 : NULL;
+}
+
+/* a layer at `from` taken to PQDB_SCHEMA_VERSION over the open handle `db`, as tools/qualification_db.py migrate does
+ * it: in one transaction every table T moved aside to v1_T and given the columns of the new T it lacks, the step run over
+ * the v1_ tables, the DDL run, every row copied column by column, the v1_ tables dropped, and the foreign keys, the store
+ * (a `user` layer's or the base's) and every word checked against the installed domains before COMMIT; any failure rolls
+ * back and leaves the layer as it was. `path` names the layer in what is said */
+static int migrate_db(sqlite3 *db, const char *path, int from, int user, const char *cdir, const pqdb_search *search,
+                      pqdb_error *err)
+{
+    const char *step = step_of(from);
+    sqlite3 *mem = NULL;
     domains ds;
     names old, tables, drop;
     int st, v = 0, got = 0, rc;
     if (!step)
         return fail(err, S_SCHEMA_OTHER, "%s: user_version %d, this reader reads %d and has no migration from %d", path,
                     from, PQDB_SCHEMA_VERSION, from);
-    if (snprintf(bak, sizeof bak, "%s.user_version-%d", path, from) >= (int)sizeof bak)
-        return fail(err, S_UNREADABLE, "%s: the path is too long", path);
     if (sqlite3_open_v2(":memory:", &mem, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK ||
         sqlite3_exec(mem, PQDB_DDL, NULL, NULL, NULL) != SQLITE_OK ||
         names_of(mem, "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY rowid", &tables)) {
         sqlite3_close(mem);
         return fail(err, S_UNREADABLE, "%s: the reader's DDL does not build", path);
     }
-    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
-        st = fail(err, S_SCHEMA_OTHER, "%s: user_version %d, and this reader cannot open it to migrate it to %d: %s "
-                  "(its writer migrates it)", path, from, PQDB_SCHEMA_VERSION, db ? sqlite3_errmsg(db) : "out of memory");
-        sqlite3_close(db);
-        sqlite3_close(mem);
-        return st;
-    }
-    sqlite3_extended_result_codes(db, 1);
-    sqlite3_busy_timeout(db, BUSY_MS);
-    if (sqlite3_open_v2(bak, &copy, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL) != SQLITE_OK ||
-        !(b = sqlite3_backup_init(copy, "main", db, "main"))) {
-        st = fail(err, S_UNREADABLE, "%s: cannot write the backup %s: %s", path, bak, sqlite3_errmsg(copy));
-        sqlite3_close(copy);
-        goto out;
-    }
-    rc = sqlite3_backup_step(b, -1);
-    sqlite3_backup_finish(b);
-    if (rc != SQLITE_DONE) {
-        st = fail(err, S_UNREADABLE, "%s: cannot write the backup %s: %s", path, bak, sqlite3_errmsg(copy));
-        sqlite3_close(copy);
-        goto out;
-    }
-    sqlite3_close(copy);
     if ((st = exec_sql(db, "PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON; BEGIN EXCLUSIVE", path,
                        "cannot begin the migration", err)) != S_OK)
         goto out;
@@ -827,7 +873,7 @@ static int migrate_user(const char *path, int from, const char *cdir, const pqdb
             goto rollback;
         }
     }
-    if ((st = check_store(db, path, 1, err)) != S_OK || (st = open_domains(db, path, cdir, &ds, err)) != S_OK)
+    if ((st = check_store(db, path, user, err)) != S_OK || (st = open_domains(db, path, cdir, &ds, err)) != S_OK)
         goto rollback;
     st = check_words(db, path, &ds, err);
     domains_close(&ds);
@@ -839,9 +885,84 @@ static int migrate_user(const char *path, int from, const char *cdir, const pqdb
 rollback:
     sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
 out:
-    sqlite3_close(db);
     sqlite3_close(mem);
     return st;
+}
+
+/* the user layer at `from`, taken to PQDB_SCHEMA_VERSION in place: a backup copy beside it (<layer>.user_version-<from>),
+ * then migrate_db over the file */
+static int migrate_user(const char *path, int from, const char *cdir, const pqdb_search *search, pqdb_error *err)
+{
+    char bak[4200];
+    sqlite3 *db = NULL, *copy = NULL;
+    sqlite3_backup *b;
+    int st, rc;
+    if (!step_of(from))
+        return fail(err, S_SCHEMA_OTHER, "%s: user_version %d, this reader reads %d and has no migration from %d", path,
+                    from, PQDB_SCHEMA_VERSION, from);
+    if (snprintf(bak, sizeof bak, "%s.user_version-%d", path, from) >= (int)sizeof bak)
+        return fail(err, S_UNREADABLE, "%s: the path is too long", path);
+    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
+        st = fail(err, S_SCHEMA_OTHER, "%s: user_version %d, and this reader cannot open it to migrate it to %d: %s "
+                  "(its writer migrates it)", path, from, PQDB_SCHEMA_VERSION, db ? sqlite3_errmsg(db) : "out of memory");
+        sqlite3_close(db);
+        return st;
+    }
+    sqlite3_extended_result_codes(db, 1);
+    sqlite3_busy_timeout(db, BUSY_MS);
+    if (sqlite3_open_v2(bak, &copy, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL) != SQLITE_OK ||
+        !(b = sqlite3_backup_init(copy, "main", db, "main"))) {
+        st = fail(err, S_UNREADABLE, "%s: cannot write the backup %s: %s", path, bak, sqlite3_errmsg(copy));
+        sqlite3_close(copy);
+        sqlite3_close(db);
+        return st;
+    }
+    rc = sqlite3_backup_step(b, -1);
+    sqlite3_backup_finish(b);
+    if (rc != SQLITE_DONE) {
+        st = fail(err, S_UNREADABLE, "%s: cannot write the backup %s: %s", path, bak, sqlite3_errmsg(copy));
+        sqlite3_close(copy);
+        sqlite3_close(db);
+        return st;
+    }
+    sqlite3_close(copy);
+    st = migrate_db(db, path, from, 1, cdir, search, err);
+    sqlite3_close(db);
+    return st;
+}
+
+/* a base at `from`, older than the reader (spec section 3.6, #122): its open handle `file` copied into an in-memory
+ * database and migrated there, never on disk (the base is read-only, the records package's); *out the copy at
+ * PQDB_SCHEMA_VERSION, which the open reads as the base */
+static int migrate_base(sqlite3 *file, const char *path, int from, const char *cdir, const pqdb_search *search,
+                        sqlite3 **out, pqdb_error *err)
+{
+    sqlite3 *mem = NULL;
+    sqlite3_backup *b;
+    int st, rc;
+    *out = NULL;
+    if (sqlite3_open_v2(":memory:", &mem, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK ||
+        !(b = sqlite3_backup_init(mem, "main", file, "main"))) {
+        st = fail(err, S_UNREADABLE, "%s: cannot copy it to migrate it from %d to %d: %s", path, from, PQDB_SCHEMA_VERSION,
+                  mem ? sqlite3_errmsg(mem) : "out of memory");
+        sqlite3_close(mem);
+        return st;
+    }
+    rc = sqlite3_backup_step(b, -1);
+    sqlite3_backup_finish(b);
+    if (rc != SQLITE_DONE) {
+        st = fail(err, S_UNREADABLE, "%s: cannot copy it to migrate it from %d to %d: %s", path, from, PQDB_SCHEMA_VERSION,
+                  sqlite3_errmsg(mem));
+        sqlite3_close(mem);
+        return st;
+    }
+    sqlite3_extended_result_codes(mem, 1);
+    if ((st = migrate_db(mem, path, from, 0, cdir, search, err)) != S_OK) {
+        sqlite3_close(mem);
+        return st;
+    }
+    *out = mem;
+    return S_OK;
 }
 
 /* ---- the files as opened (pqdb_changed) ---- */
@@ -945,6 +1066,14 @@ static int open_internal(const char *base, const char *user, const char *cdir, c
     stamps_of(db, db->seen);
     if (have_base && (st = open_layer(base, 0, &db->base, &vb, err)) != S_OK)
         goto bad;
+    if (db->base && vb > 0 && vb < PQDB_SCHEMA_VERSION) {   /* an older base is migrated in memory, its file untouched */
+        sqlite3 *mem;
+        if ((st = migrate_base(db->base, base, vb, cdir, search, &mem, err)) != S_OK)
+            goto bad;
+        sqlite3_close(db->base);
+        db->base = mem;
+        vb = PQDB_SCHEMA_VERSION;
+    }
     if (user) {
         if (exists(user, &e)) {
             if ((st = open_layer(user, 1, &db->user, &vu, err)) != S_OK)

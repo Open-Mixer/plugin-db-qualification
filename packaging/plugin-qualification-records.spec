@@ -21,7 +21,7 @@
 %global qual_dir %{_datadir}/omx/qualification
 
 Name: plugin-qualification-records
-Version: 0.1.7
+Version: 0.1.9
 Release: 2026112803%{?dist}
 Summary: The qualification layer of plugin-db: records of OpenMixer plugin sets
 License: GPL-3.0-or-later
@@ -188,6 +188,14 @@ done
 %{_mandir}/man1/plugin-qualification-db-write.1*
 
 %changelog
+* Tue Dec 01 2026 Pau Aliagas <linuxnow@gmail.com> - 0.1.9-1
+- reader: a records base older than the reader is migrated in memory on
+  open, its file never written (#122)
+
+* Mon Nov 30 2026 Pau Aliagas <linuxnow@gmail.com> - 0.1.8-1
+- rebuilt against omx-clap 0.37.0 (ABI 23: the CLAP instance and stage
+  layouts change, omx-clap-core#278), in the devel wave that builds it
+
 * Mon Nov 30 2026 Pau Aliagas <linuxnow@gmail.com> - 0.1.7-1
 - debian/control Build-Depends plugin-db-dev, plugin-db's deb of pin.h
   (libplugin-db-dev is no package: the trixie builds of 0.1.6 had unmet

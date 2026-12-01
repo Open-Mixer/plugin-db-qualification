@@ -858,6 +858,16 @@ lists (section 9, ruling 1).
   no store (`not-a-store`).
 - The base database is never upgraded: each build writes it new, at the writer's version, from `records/`. A package
   whose base is at a new version depends on the reader at the floor that reads it.
+- **A base OLDER than the reader is migrated in memory on open** (plugin-db-qualification#122, 2026-12-01: the records
+  package and the reader are separate binary packages, and an upgrade of the reader alone left a base at 2 under a user
+  layer the reader had taken to 4, so the whole store was refused as `schema-mismatch` and plugin-hostd read no pin).
+  The base file is read-only and is never written: the reader copies it into an in-memory database (SQLite's backup)
+  and runs over that copy the same migration as a user layer's below (the step, the rehash of section 3.8 from the
+  installed files, the DDL, the row copy, the foreign-key and word checks), and the open reads that copy as the base.
+  So the published records keep answering, every row of them, until a records package at the reader's version
+  replaces them (owner 2026-11-27: keep the old records until new ones cover plugin and cell; migrate, never measure
+  again). A base the migration refuses is refused by the same name as a user layer's; a base NEWER than the reader is
+  still `schema-other`; `schema-mismatch` is checked between the two layers as migrated.
 - **The user layer is migrated in place** (owner, 2026-11-27: migrate, do not measure again). A migration is one step,
   `schema/migrations/<from>-to-<to>.sql`, installed beside the DDL (`migrations/`) and compiled into the reader. The
   writer, on a put or a delete, and the reader, on open, find the user layer below the current version, copy it to
@@ -1031,6 +1041,35 @@ record of today); plugin-qualify writes `elf-load/1` for an ELF file from the re
 own digest (owed by plugin-qualify: its `fileSha256`, `digestFiles` and `hostd-pin-files.ts` take the whole file
 today).
 
+### 3.9 The published records' `elf-load/1` digest, beside their `file/1` one
+
+**The ruling** (owner, 2026-11-30, issue #119): the published records gain the `elf-load/1` digest of the very
+binaries they were measured on, beside the `file/1` digest each entry keeps, so the base database (built from
+`records/`) matches a debug-only rebuild as a rehashed user layer does (section 3.8). Migrate, keep old: no record is
+dropped or measured again, and no figure changes.
+
+**The field.** An entry of `binary.files[]` whose digest is `file/1` (no `scheme`, or `scheme` `file/1`) and whose file
+is an ELF file MAY hold `pinDigest`, the digest `pin.h`'s `phd_pin_fd_digest` takes of the same bytes:
+`{"scheme": "elf-load/1", "sha256": "<64 hex>"}`. The entry's `sha256` stays the whole file's, so the key
+(`binary.sha256`, section 3.7), every record file name and every stem are unchanged. An entry of a non-ELF file holds
+none (its pin digest IS its `file/1` one); an entry already `elf-load/1` holds none. `tools/check-records.py` refuses a
+`pinDigest` that is not that shape and one on an entry that is not `file/1`.
+
+**Where it comes from.** `tools/elf-load-records.py`, once (and again for a set added later with `file/1` entries
+only): an INDEX of candidate files, each read by plugin-db's own `tests/pin_digest` (`<scheme> <digest> <file/1> <path>`,
+from `pin.h`; no second implementation), maps a `file/1` digest to its scheme and pin digest; a record gains
+`pinDigest` on its ELF entries only when EVERY entry's `file/1` digest is in the index, so the bytes are the very ones
+measured and a record holds it for all its ELF files or for none. The candidates are the packages the sets were
+measured on: for x86-64, the provenance's packages from the repositories it names; for rpi5, the Zynthian image's
+plugin files on the Pi, read in place. A record whose files are not all found keeps `file/1` only and is never
+dropped. The tool's `verify` holds that the records differ from a base revision only by `pinDigest` fields.
+
+**The base.** `tools/records-db.py` reads a record with `pinDigest` as the rehash leaves a user record (section 3.8):
+each such entry is stored as `scheme` `elf-load/1`, `sha256` the `pinDigest`'s, and the key becomes the binary entry's
+new digest. The `file/1` digest of such an entry is not stored (the store holds one digest per entry, in its scheme);
+the record file keeps it. The round trip compares the export with the record as the base reads it. The writer's `put`
+takes plugin-qualify's records, which state the scheme themselves, and refuses `pinDigest` as a field no column holds.
+
 ## 4. Merge semantics
 
 - **Per whole record.** A reader's result is one record at one cell. The SHADOW KEY is (`sha256`, `format`, `uri`,
@@ -1063,7 +1102,9 @@ today).
   `zynthian-vangelis-48000-256` and `-96000-256`, samplv1 and drumkv1 measured again on 2026-11-08. The migration gives
   the claim to the record of the set whose provenance `measured` (`record_set.measured`, `YYYY-MM-DD`) is later,
   whichever set comes first in byte order, and keeps the other record whole without the claim; every read answers
-  with the newer record. An equal `measured` is refused (`claim-duplicate`, "measured on one date", naming both
+  with the newer record. (Since 2026-11-30 the 2026-11-06 measurement is one set per cell,
+  `zynthian-vangelis-grid-<rate>-<quantum>`, and its samplv1 and drumkv1 records at those two cells are retired
+  beside their re-measure: owner, "keep the qualifications until we have new ones", per plugin and cell.) An equal `measured` is refused (`claim-duplicate`, "measured on one date", naming both
   files), and a contending set whose `measured` is not a date is refused (`claim-undated`); neither is guessed. No
   column is added. In the user layer, a newer
   user record for a shadow key replaces the user's earlier record for that key, whole, in one transaction, even when it
@@ -1564,8 +1605,14 @@ makes it fail.
 1. **Absent base** → open succeeds, `pqdb_base_absent` is 1, the results are the user layer's alone, a `base`-layer query and `pqdb_counts` give none, no file is created; the command exits 0 with records only on stdout and the one `base-absent` line on stderr (`ok base-absent` for `check`), and a present base writes no such line. Fails when open is refused, when the base is said present, when stdout holds a line that is no record, or when a base appears. A base that exists and cannot be used is still refused by name, one arm each: a permission-denied file (skipped as root) and a directory and a short non-SQLite file (`qualification-db.unreadable`), a file at another `user_version` (`schema-other`), an empty file (`not-a-store`), a path through a file (`ENOTDIR`, `unreadable`). Fails when any of them reads as absent. The writer puts the user and the system layer with no base anywhere.
 2. **Absent user layer** → open succeeds; results are the base's. Fails when an absent user file is refused or created.
 3. **One schema version.** A base at `user_version` 2 (and a reader at 1) → `schema-other`; a base at 1 with a user
-   layer at 2 → `schema-mismatch`, naming both files; **0** → `not-a-store`; a user file opened as the base →
+   layer at 2 → `schema-mismatch`, naming both files (a reader at 2 that had no migration of a base; since #122 a base
+   older than the reader is migrated in memory, test 3b); **0** → `not-a-store`; a user file opened as the base →
    `not-a-store`. Fails when the reader accepts a range.
+3b. **An older base under a current user layer** (#122). A base at 2 (the DDL of 2: no `no_figures` tables, no
+   `scheme` column) with a user layer at the reader's version, and the same base with no user layer → open succeeds,
+   the base's results are every record and cell the base at 2 holds, and its file is byte-identical after the open and
+   still at 2; a base at 1 with a user layer at 1 → both migrated, the user layer on disk, the base in memory. Fails
+   when either open is refused, when a base record is missing, or when the base file changed.
 4. **Word not in the domain.** A fixture domain without `conditional` → `word-unknown` naming `verdict.rating` and
    `conditional`. Fails when the open skips the word check.
 5. **Domain too old.** A fixture domain at `info.version` 1.0.0 against a store at 1.1.0 → `domain-too-old`.

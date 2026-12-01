@@ -23,6 +23,8 @@ Without arguments every set under records/ is checked. A set passes when:
   records/*/dry-* branch, a clap_path or lv2_path setting under /work/dry/, or a record whose binary or a file of its
   list is under /work/dry/ is a dry run (tools/fedora44/measure.sh with DRY); a set measured for the
   openmixer-console profile (provenance hostProfile) is the console key, which waits for its desk run;
+- every record holds one cell of measurements.grid: a record of several is refused by name ("multi-cell record: one
+  set per cell since 2026-11-16"), never read as a second shape;
 - a set of one cell, named <set>-<rate>-<quantum> (fedora44-48000-512), holds only records whose measurement grid
   holds that cell, and its provenance's grid names it: a set is per machine class, per sample rate and per quantum.
 
@@ -55,6 +57,16 @@ DRY_BRANCH = re.compile(r"records/[^ ]*/dry-")
 CONSOLE_PROFILE = "openmixer-console"
 INSTALLED_CONTRACT_DIR = "/usr/share/omx-contract/contract.d"
 COUNTS = ("loads", "instantiates", "output", "runsClean", "rtSafe", "rtObserved", "crashes")
+
+# section 3.9: an ELF entry of a published record keeps its file/1 sha256 and may hold pin.h's elf-load/1 digest beside it
+ELF_LOAD, FILE_WHOLE = "elf-load/1", "file/1"
+
+
+def pin_digest_ok(entry):
+    pd = entry.get("pinDigest")
+    return (entry.get("scheme", FILE_WHOLE) == FILE_WHOLE and isinstance(pd, dict) and set(pd) == {"scheme", "sha256"}
+            and pd["scheme"] == ELF_LOAD and isinstance(pd["sha256"], str)
+            and re.fullmatch(r"[0-9a-f]{64}", pd["sha256"]) is not None)
 
 
 def qualification_words(item):
@@ -260,6 +272,10 @@ def check_set(path):
             continue
         if rec.get("schema") != RECORD_SCHEMA:
             bad(name, f"schema is {rec.get('schema')!r}")
+        measured = sorted(record_cells(rec), key=str)
+        if len(measured) > 1:
+            bad(name, "multi-cell record: one set per cell since 2026-11-16 "
+                      f"(it measured {', '.join(f'{r}/{q}' for r, q in measured)})")
         if cell is not None and cell not in record_cells(rec):
             cells = ", ".join(f"{r}/{q}" for r, q in sorted(record_cells(rec), key=str)) or "no cell"
             bad(name, f"measured {cells}, not {cell[0]}/{cell[1]}, the cell of the set's name")
@@ -275,6 +291,11 @@ def check_set(path):
             bad(name, f"path-absolute: binary.path {binary['path']!r} is not relative to the item's install root (section 3.7)")
         elif any(not isinstance(x.get("path"), str) or len(str(x.get("sha256", ""))) != 64 for x in files):
             bad(name, "a file of its binary has no path or no SHA-256")
+        else:
+            for i, x in enumerate(files):
+                if "pinDigest" in x and not pin_digest_ok(x):
+                    bad(name, f"pindigest-shape: binary.files[{i}] ({x.get('path')!r}): a pinDigest is "
+                              f'{{"scheme": "{ELF_LOAD}", "sha256": <64 hex>}} on a {FILE_WHOLE} entry (section 3.9)')
         if isinstance(host, str) and not any(v.get("host") == host for v in rec.get("verdicts") or []):
             without_verdict += 1
         probe = rec.get("probe") or {}

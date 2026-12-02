@@ -37,8 +37,8 @@ for i, (l, w) in enumerate(zip(lines, want)):
             if not isinstance(v, list) or not all(isinstance(x, dict) and all(scalar(y) for y in x.values()) for x in v):
                 fail("verdicts of line %d are not words and numbers" % i)
         elif k == "files":
-            if not isinstance(v, list) or not v or not all(isinstance(x, dict) and list(x) == ["path", "sha256"] and all(isinstance(y, str) for y in x.values()) for x in v):
-                fail("files of line %d is not a non-empty array of path and sha256" % i)
+            if not isinstance(v, list) or not v or not all(isinstance(x, dict) and list(x) == ["path", "sha256", "scheme"] and all(isinstance(y, str) for y in x.values()) and x["scheme"] in ("file/1", "elf-load/1") for x in v):
+                fail("files of line %d is not a non-empty array of path, sha256 and scheme" % i)
         elif not scalar(v):
             fail("%s of line %d is not a word or a number" % (k, i))
     sha, fmt, uri, offer, cls, rate, quantum, layer, st, outcome, med, pn, p, hc, lat, hl, mf, mp, hm = w
@@ -154,6 +154,35 @@ for n, l in enumerate([l for l in open(sys.argv[1]).read().splitlines() if l] + 
     seen.add((o["layout_scheme"] is None, o["unpinnable"], o["tested_version"] is None))
 if len(seen) < 3:
     print("  FAIL: the fixtures show no variety of layout, unpinnable and tested_version: %s" % sorted(seen)); bad = 1
+sys.exit(bad)
+PY
+# the scheme of each file entry (spec section 3.8, #120): query --json hands it on every object of files, after sha256;
+# --records writes it on an entry that is not file/1 and leaves a file/1 entry as it was. base-schemes.sqlite holds an
+# elf-load/1 entry (the LV2 binary p3.so) among file/1 ones.
+"$cmd" query --json --format lv2 --base "$fx/base-schemes.sqlite" --user '' --contract-dir "$good" > "$fx/command-schemes.out" 2>&1; rc=$?
+[ $rc -eq 0 ] || note "query --json over base-schemes exited $rc"
+"$cmd" query --json --records --format lv2 --base "$fx/base-schemes.sqlite" --user '' --contract-dir "$good" > "$fx/command-schemes-records.out" 2>&1; rc=$?
+[ $rc -eq 0 ] || note "query --json --records over base-schemes exited $rc"
+python3 -I - "$fx/command-schemes.out" "$fx/command-schemes-records.out" <<'PY' || fail=1
+import json, sys
+bad = 0
+want = {"Z-extra.ttl": "file/1", "manifest.ttl": "file/1", "p3.so": "elf-load/1", "p3.ttl": "file/1"}
+lines = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8").read().split("\n") if l]
+if not lines:
+    print("  FAIL: query --json printed no result for the lv2 plugin"); bad = 1
+for o in lines:
+    got = {f["path"]: f.get("scheme") for f in o["files"]}
+    if got != want:
+        print("  FAIL: query --json files schemes are %s, expected %s" % (got, want)); bad = 1
+    if any(list(f) != ["path", "sha256", "scheme"] for f in o["files"]):
+        print("  FAIL: a file object of query --json is not path, sha256, scheme in that order"); bad = 1
+recs = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8").read().split("\n") if l]
+if not recs:
+    print("  FAIL: --records printed no record for the lv2 plugin"); bad = 1
+for o in recs:
+    got = {f["path"]: f.get("scheme") for f in o["record"]["binary"]["files"]}
+    if got != {k: (v if v != "file/1" else None) for k, v in want.items()}:
+        print("  FAIL: --records binary.files[] schemes are %s: only the elf-load/1 entry carries one" % got); bad = 1
 sys.exit(bad)
 PY
 rec="--base $fx/records.sqlite --user '' --contract-dir $good"

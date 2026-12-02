@@ -580,6 +580,11 @@ def main(out):
     build(p("scope-system.sqlite"), 1, [rec((SYS_SHA, "clap", "urn:sys"), "default", "x86-64", [cell(48000, 256, (1.0, 95, 2.0), (1, 2), (3, 4))])])
     build(p("scope-home.sqlite"), 1, [rec((HOME_SHA, "clap", "urn:home"), "default", "x86-64", [cell(48000, 256, (1.0, 95, 2.0), (1, 2), (3, 4))])])
     build(p("scope-xdg.sqlite"), 1, [rec((XDG_SHA, "clap", "urn:xdg"), "default", "x86-64", [cell(48000, 256, (1.0, 95, 2.0), (1, 2), (3, 4))])])
+    # the scheme of a file's digest (section 3.8): the LV2 base record holds an entry of each scheme, its binary elf-load/1
+    build(p("base-schemes.sqlite"), 0, BASE)
+    c = sqlite3.connect(p("base-schemes.sqlite"))
+    c.execute("UPDATE record_file SET scheme = 'elf-load/1' WHERE path = 'p3.so'")
+    c.commit(); c.close()
     build_records(p("records.sqlite"))
     build_numbers(p("numbers.sqlite"))
     build_nonfinite(p("nonfinite-pos.sqlite"), "UPDATE cell SET latency_ms = 1e999")

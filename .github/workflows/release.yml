@@ -243,10 +243,11 @@ jobs:
           if-no-files-found: ignore
 
   # On a tag, what the proofs found (the set plugin-qualify takes at each cell against the store rule's winner, the
-  # WRONG WINNER cells, the UNPROVEN sets) joins the release notes the build created, once: an earlier section of
-  # the same name is replaced. Without a release the notes stay in the job summaries.
+  # WRONG WINNER cells, the UNPROVEN sets) is attached to the release the build created as the asset proof-notes.md,
+  # replaced on a rerun. The release's notes stay the short summary of the tag's changelog entry (.github#394): a
+  # findings report is an asset, never the body. Without a release the findings stay in the job summaries.
   proof-notes:
-    name: The proofs' findings in the release notes
+    name: The proofs' findings attached to the release
     needs: [installed, rpm-installed]
     if: ${{ !cancelled() && contains(fromJSON('["success","skipped"]'), needs.installed.result) && contains(fromJSON('["success","skipped"]'), needs.rpm-installed.result) && startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-24.04
@@ -260,7 +261,7 @@ jobs:
           pattern: proof-notes-*
           path: notes
           merge-multiple: true
-      - name: Append them to the release notes
+      - name: Attach them to the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -269,14 +270,9 @@ jobs:
           shopt -s nullglob
           files=(notes/proof-notes-*-section.md)
           [ "${#files[@]}" -gt 0 ] || { echo "the proofs found nothing to note"; exit 0; }
-          body=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body) || { echo "::notice::no release $TAG to carry the proofs' findings; they are in the job summaries"; exit 0; }
-          body=${body%%$'\n## Install and sync proof'*}
-          printf '%s\n' "$body" > body.md
-          # the UNPROVEN records lists go to release assets proof-notes-<kind>-records.md; notes still over the 125000
-          # characters a release body may hold fail by name
-          python3 tools/release-notes.py body.md notes notes.md assets
-          for a in assets/proof-notes-*-records.md; do
-            [ -e "$a" ] || continue
-            gh release upload "$TAG" "$a" --repo "$GITHUB_REPOSITORY" --clobber
-          done
-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || { echo "::notice::no release $TAG to carry the proofs' findings; they are in the job summaries"; exit 0; }
+          # the sections joined into one document; the UNPROVEN records lists go to proof-notes-<kind>-records.md
+          mkdir -p assets
+          printf '# What the install and sync proofs found at %s\n' "$TAG" > head.md
+          python3 tools/release-notes.py head.md notes assets/proof-notes.md assets
+          gh release upload "$TAG" assets/proof-notes*.md --repo "$GITHUB_REPOSITORY" --clobber

@@ -1,11 +1,12 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
-"""The proofs' findings joined to the release notes (release.yml, job proof-notes).
+"""The proofs' findings joined into one document, the release asset proof-notes.md (release.yml, job proof-notes); the
+release's notes stay the short summary of its changelog entry (.github#394).
 
     release-notes.py <body file> <notes dir> <out notes file> <assets dir>
 
-<body file> is the release body without an earlier proof section; <notes dir> holds proof-notes-<kind>-section.md, one per
+<body file> is the document's head; <notes dir> holds proof-notes-<kind>-section.md, one per
 proof. The `### UNPROVEN records` list of a section goes to <assets dir>/proof-notes-<kind>-records.md (the release asset
 of that name); the notes keep its heading and one count line that names the asset. GitHub refuses a release body over
 125000 characters (HTTP 422): notes still over it fail by name, exit 1."""

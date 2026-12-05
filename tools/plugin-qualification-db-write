@@ -9,6 +9,14 @@ repository's qualification store spec, section 6.1). It is the sync's writer: th
   no-figures --scope user|system --format .. --uri .. --host .. --reason WORD --file <path>=<sha256> ...
          a quick check that ran and ended with no figures, refused for those files; its reason is a word of
          QUALIFICATION_NO_FIGURES_REASONS (probe.crashed, probe.memory-limit, probe.timeout)
+  learned-pins --scope user|system    plugin-hostd's learned pins, all of them, pin lines on standard input
+  accepted --scope user|system        the user's choices (pin_accept), all of them, one uri per line on standard input
+  package-pins --scope system --package NAME [FILE...]
+         the pins a package ships, imported by its install scriptlet: they replace the package's pins; no FILE removes
+         them (its uninstall)
+  import-pins --scope user|system [--pins-dir DIR]
+         plugin-hostd's old pin files into the store (section 3.10): <state>/plugin-hostd/pins and its .accepted, and
+         with --pins-dir every *.pins file there; an imported state file is renamed <file>.imported
 
 A refusal prints `plugin-qualification-db-write: refused: <name>: <file>: <path>: <why>` on standard error, writes
 nothing and exits 1; a usage error exits 2; success prints nothing and exits 0. --root, --contract-dir and --schema
@@ -69,9 +77,40 @@ def main(argv):
     nf.add_argument("--root", help="TEST ONLY: the directory that holds the layer file, in place of the scope's")
     nf.add_argument("--schema", help="the DDL, in place of the installed one")
     nf.add_argument("--contract-dir", help="the installed contract directory: <domain>/<domain>.json")
+    pins = {}
+    for verb in ("learned-pins", "accepted", "package-pins", "import-pins"):
+        sp = pins[verb] = sub.add_parser(verb)
+        sp.add_argument("--scope", required=True, choices=("user", "system"))
+        sp.add_argument("--at", default=None)
+        sp.add_argument("--root", help="TEST ONLY: the directory that holds the layer file, in place of the scope's")
+        sp.add_argument("--schema", help="the DDL, in place of the installed one")
+        sp.add_argument("--contract-dir", help="the installed contract directory: <domain>/<domain>.json")
+    pins["package-pins"].add_argument("--package", required=True)
+    pins["package-pins"].add_argument("file", nargs="*")
+    pins["import-pins"].add_argument("--pins-dir", default=None)
+    pins["import-pins"].add_argument("--state-dir", default=None,
+                                     help="TEST ONLY: the state directory plugin-hostd's old pin store is below")
     a = ap.parse_args(argv)
     try:
-        if a.verb == "no-figures":
+        if a.verb in pins:
+            at = a.at or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            where = dict(scope=a.scope, at=at, contract_dir=contract_dir(a.contract_dir), root=a.root, schema=a.schema)
+            if a.verb == "learned-pins":
+                q.put_learned_pins(q.parse_pin_text(sys.stdin.read(), "standard input"), **where)
+            elif a.verb == "accepted":
+                q.put_accepted([l.strip() for l in sys.stdin if l.strip() and not l.startswith("#")], **where)
+            elif a.verb == "package-pins":
+                got = []
+                for f in a.file:
+                    try:
+                        with open(f, encoding="utf-8", errors="surrogateescape") as fh:
+                            got += q.parse_pin_text(fh.read(), f)
+                    except OSError as e:
+                        raise q.Refusal("file-unreadable", f"{f}: {e.strerror}") from e
+                q.put_package_pins(got, package=a.package, **where)
+            else:
+                q.import_legacy(pins_dir=a.pins_dir, state_dir=a.state_dir, **where)
+        elif a.verb == "no-figures":
             files = []
             for f in a.file:
                 path, eq, sha = f.rpartition("=")

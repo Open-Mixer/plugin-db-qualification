@@ -13,7 +13,9 @@ pc=$root$libdir/pkgconfig/plugin-qualification-db.pc
 schema=$(PKG_CONFIG_PATH=$root$libdir/pkgconfig pkg-config --variable=schema plugin-qualification-db 2>&1)
 [ "$schema" = "/usr/share/plugin-qualification-db/qualification.sql" ] || note "pkg-config --variable=schema gave '$schema'"
 cmp -s "$root/usr/share/plugin-qualification-db/qualification.sql" schema/qualification.sql || note "the installed DDL is not schema/qualification.sql"
-cmp -s "$root/usr/share/plugin-qualification-db/migrations/1-to-4.sql" schema/migrations/1-to-4.sql || note "the installed migration is not schema/migrations/1-to-4.sql"
+for m in 1-to-5 2-to-5 3-to-5 4-to-5; do
+    cmp -s "$root/usr/share/plugin-qualification-db/migrations/$m.sql" "schema/migrations/$m.sql" || note "the installed migration is not schema/migrations/$m.sql"
+done
 [ -f "$root/usr/include/plugin-qualification-db/pqdb.h" ] || note "no header"
 [ -f "$root/usr/share/man/man1/plugin-qualification-db.1" ] || note "no manual page"
 for w in 'records' 'scope' 'binary\\-path' 'layer' 'counts' 'key\\-mismatch\|key-mismatch'; do

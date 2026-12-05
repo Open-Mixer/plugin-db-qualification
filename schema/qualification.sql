@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
--- The qualification store, user_version 4 (this repository's qualification store spec, section 3.3, verbatim, with
+-- The qualification store, user_version 5 (this repository's qualification store spec, section 3.3, verbatim, with
 -- WORD(c) and RELPATH(c) written out as section 3.2 defines them). The writer sets PRAGMA user_version last.
 CREATE TABLE store_info (
   one            INTEGER PRIMARY KEY CHECK (one = 1),
@@ -465,6 +465,35 @@ CREATE TABLE no_figures_file (             -- the files the check was about, as 
   scheme  TEXT NOT NULL DEFAULT 'file/1' CHECK (scheme GLOB '[a-z]*/[0-9]*' AND scheme NOT GLOB '*[^a-z0-9/-]*' AND scheme NOT GLOB '*/*/*'),   -- the scheme sha256 was taken in (section 3.8)
   PRIMARY KEY (nf_id, ord),
   UNIQUE (nf_id, path)
+) STRICT;
+
+-- plugin-hostd's own pins (user_version 5; plugin-hostd#429, owner ruling 2026-12-05): the pins it learned on first use, and
+-- the pins packages ship, imported at install. One row per pin: `package` NULL is a pin the daemon learned (its scope's
+-- layer), else the package that shipped it (the system layer, written by the package's install scriptlet). `uri` is the
+-- pin's key as plugin-hostd keys it; `layout` is `<scheme>:<sha256>`, or `-` while the daemon has not learned it yet
+CREATE TABLE host_pin (
+  pin_id  INTEGER PRIMARY KEY,
+  uri     TEXT NOT NULL CHECK (length(uri) > 0 AND instr(uri, char(10)) = 0),
+  package TEXT CHECK (package IS NULL OR (length(package) > 0 AND instr(package, ' ') = 0 AND instr(package, char(9)) = 0 AND instr(package, char(10)) = 0)),
+  layout  TEXT NOT NULL CHECK ((length(layout) > 0 AND instr(layout, ' ') = 0 AND instr(layout, char(9)) = 0 AND instr(layout, char(10)) = 0)),
+  verdict TEXT CHECK (verdict IS NULL OR (length(verdict) > 0 AND instr(verdict, ' ') = 0 AND instr(verdict, char(9)) = 0 AND instr(verdict, char(10)) = 0)),   -- a word of QUALIFICATION_PIN_VERDICTS
+  pool    TEXT CHECK (pool IS NULL OR (length(pool) > 0 AND instr(pool, ' ') = 0 AND instr(pool, char(9)) = 0 AND instr(pool, char(10)) = 0)),            -- cores or off, a word of QUALIFICATION_STEP_RESULTS
+  at      TEXT NOT NULL
+) STRICT;
+CREATE UNIQUE INDEX host_pin_key ON host_pin (uri, ifnull(package, ''));
+
+CREATE TABLE host_pin_file (               -- the files a pin holds and their SHA-256s, in the pin's own order
+  pin_id  INTEGER NOT NULL REFERENCES host_pin ON DELETE CASCADE,
+  ord     INTEGER NOT NULL,
+  path    TEXT NOT NULL CHECK (length(path) > 0 AND path NOT GLOB '/*' AND substr(path, -1) <> '/' AND instr(path, '//') = 0 AND instr('/' || path || '/', '/./') = 0 AND instr('/' || path || '/', '/../') = 0),
+  sha256  TEXT NOT NULL CHECK (length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+  PRIMARY KEY (pin_id, ord),
+  UNIQUE (pin_id, path)
+) STRICT;
+
+CREATE TABLE pin_accepted (                -- the user's choice to load a plugin whose pin carries verdict=refused (pin_accept)
+  uri     TEXT PRIMARY KEY CHECK (length(uri) > 0 AND instr(uri, char(10)) = 0),
+  at      TEXT NOT NULL
 ) STRICT;
 
 CREATE TRIGGER record_set_by_layer BEFORE INSERT ON record

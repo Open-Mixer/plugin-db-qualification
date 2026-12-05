@@ -1234,6 +1234,12 @@ static void t11_no_environment(void)
     pqdb_close(db);
     unsetenv("PLUGIN_QUALIFICATION_DB_BASE"); unsetenv("PLUGIN_QUALIFICATION_DB_USER"); unsetenv("OMX_CONTRACT_PATH");
 }
+static int count_pin(const pqdb_host_pin *pin, void *ctx)
+{
+    (void)pin;
+    if (ctx) (*(int *)ctx)++;
+    return 0;
+}
 static void t15_scopes(void)
 {
     char *root = tmpdir();
@@ -1252,8 +1258,10 @@ static void t15_scopes(void)
     CHECK(!has_sha(&o, "3"), "XDG_DATA_HOME's layer was read");
     CHECK(!has_sha(&o, "1"), "the system layer was read by the user scope");
     CHECK(has_sha(&o, "a"), "the base is not read");
+    /* the user scope reads the package pins from the system layer (section 3.10, plugin-hostd#429), and no record of it */
+    CHECK(pqdb_host_pins(db, PQDB_PINS_PACKAGE, count_pin, NULL) == 0, "the package pins of the system layer");
     pqdb_close(db);
-    CHECK(!trace_has(trace, "/var/lib/omx/qualification"), "the user scope touched the system layer");
+    CHECK(trace_has(trace, "/var/lib/omx/qualification"), "the user scope did not look for the package pins");
     CHECK(trace_has(trace, "/.local/share/omx/qualification/qualification.sqlite"), "the home layer was not opened");
     unlink(trace);
     CHECK(pqdb_open(PQDB_SCOPE_SYSTEM, &db, &e) == 0, "%s: %s", e.code, e.message);

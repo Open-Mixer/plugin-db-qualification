@@ -47,6 +47,11 @@ plugin-qualification-db \- query the OpenMixer qualification store
 .br
 .B plugin-qualification-db check
 .RI [ common\ options ]
+.br
+.B plugin-qualification-db pins
+.RB [ \-\-packages
+.IR path ]
+.RI [ common\ options ]
 .PP
 .IR "common options" :
 .RB [ \-\-base
@@ -139,6 +144,22 @@ binary_path. Prints
 and exits 0, or prints the refusal code and its message and exits 1; a record that breaks the key rule gives
 .BR qualification-db.key-mismatch ,
 naming the key and the path.
+.TP
+.B pins
+Prints plugin-hostd's own pins (the store spec, section 3.10), each as plugin-hostd's pin line: one
+.B learned
+.I pin
+line per pin the daemon learned on first use, one
+.B package
+.I name pin
+line per pin a package imported at its install, and one
+.B accepted
+.I uri
+line per plugin the user chose to load over a refusal.
+.B \-\-packages
+names the layer the package pins are read from; under
+.B \-\-scope
+it is the system layer, in either scope.
 .SH OPTIONS
 .TP
 .BI \-\-base " path"

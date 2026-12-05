@@ -45,7 +45,10 @@ typedef struct { int present; dev_t dev; ino_t ino; off_t size; struct timespec 
 struct pqdb {
     sqlite3 *base, *user;           /* base NULL: no base file, an empty base layer (pqdb_base_absent) */
     char *base_path, *user_path;    /* the layers' places, as opened; user NULL: no user layer asked for */
-    stamp seen[4];                  /* base, base -wal, user, user -wal at the open */
+    sqlite3 *pkg;                   /* the layer the package pins are read from (section 3.10): the system layer; NULL: none */
+    char *pkg_path;                 /* its place; NULL: none asked for; the user layer's own when they are one file */
+    int pkg_shared;                 /* 1 when pkg is the user handle (the system scope), never closed twice */
+    stamp seen[6];                  /* base, base -wal, user, user -wal, packages, packages -wal at the open */
     char groupable[16][96];         /* QUALIFICATION_GROUPABLE_CONDITIONAL_CODES of the installed qualification domain */
     int ngroupable;
     char verdict_rating[64], verdict_deciding[64], no_figures_reason[64];
@@ -740,8 +743,8 @@ out:
 /* the step of a layer at `from` to PQDB_SCHEMA_VERSION, NULL for none */
 static const char *step_of(int from)
 {
-    return PQDB_SCHEMA_VERSION != 4 ? NULL : from == 1 ? PQDB_MIGRATION_1_TO_4 : from == 2 ? PQDB_MIGRATION_2_TO_4
-         : from == 3 ? PQDB_MIGRATION_3_TO_4 : NULL;
+    return PQDB_SCHEMA_VERSION != 5 ? NULL : from == 1 ? PQDB_MIGRATION_1_TO_5 : from == 2 ? PQDB_MIGRATION_2_TO_5
+         : from == 3 ? PQDB_MIGRATION_3_TO_5 : from == 4 ? PQDB_MIGRATION_4_TO_5 : NULL;
 }
 
 /* a layer at `from` taken to PQDB_SCHEMA_VERSION over the open handle `db`, as tools/qualification_db.py migrate does
@@ -819,7 +822,7 @@ static int migrate_db(sqlite3 *db, const char *path, int from, int user, const c
     }
     if ((st = exec_sql(db, step, path, "the migration's step", err)) != S_OK)
         goto rollback;
-    if ((st = rehash(db, path, search, err)) != S_OK)
+    if (from < 4 && (st = rehash(db, path, search, err)) != S_OK)   /* the rehash is 3 to 4's (section 3.8) */
         goto rollback;
     for (int i = 0; i < old.n; i++) {
         char *q;
@@ -931,10 +934,10 @@ static int migrate_user(const char *path, int from, const char *cdir, const pqdb
     return st;
 }
 
-/* a base at `from`, older than the reader (spec section 3.6, #122): its open handle `file` copied into an in-memory
- * database and migrated there, never on disk (the base is read-only, the records package's); *out the copy at
- * PQDB_SCHEMA_VERSION, which the open reads as the base */
-static int migrate_base(sqlite3 *file, const char *path, int from, const char *cdir, const pqdb_search *search,
+/* a base at `from`, older than the reader (spec section 3.6, #122), or (`user` 1) the system layer a user-scope reader
+ * reads the package pins from (section 3.10), which it may not write: its open handle `file` copied into an in-memory
+ * database and migrated there, never on disk; *out the copy at PQDB_SCHEMA_VERSION, which the open reads in its place */
+static int migrate_copy(sqlite3 *file, const char *path, int from, int user, const char *cdir, const pqdb_search *search,
                         sqlite3 **out, pqdb_error *err)
 {
     sqlite3 *mem = NULL;
@@ -957,7 +960,7 @@ static int migrate_base(sqlite3 *file, const char *path, int from, const char *c
         return st;
     }
     sqlite3_extended_result_codes(mem, 1);
-    if ((st = migrate_db(mem, path, from, 0, cdir, search, err)) != S_OK) {
+    if ((st = migrate_db(mem, path, from, user, cdir, search, err)) != S_OK) {
         sqlite3_close(mem);
         return st;
     }
@@ -980,12 +983,14 @@ static void stamp_of(const char *path, const char *suffix, stamp *out)
     out->mtime = st.st_mtim;
 }
 
-static void stamps_of(const pqdb *db, stamp out[4])
+static void stamps_of(const pqdb *db, stamp out[6])
 {
     stamp_of(db->base_path, "", &out[0]);
     stamp_of(db->base_path, "-wal", &out[1]);
     stamp_of(db->user_path, "", &out[2]);
     stamp_of(db->user_path, "-wal", &out[3]);
+    stamp_of(db->pkg_shared ? NULL : db->pkg_path, "", &out[4]);
+    stamp_of(db->pkg_shared ? NULL : db->pkg_path, "-wal", &out[5]);
 }
 
 static int stamp_same(const stamp *a, const stamp *b)
@@ -996,11 +1001,11 @@ static int stamp_same(const stamp *a, const stamp *b)
 
 int pqdb_changed(const pqdb *db)
 {
-    stamp now[4];
+    stamp now[6];
     if (!db)
         return 0;
     stamps_of(db, now);
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 6; i++)
         if (!stamp_same(&now[i], &db->seen[i]))
             return 1;
     return 0;
@@ -1041,8 +1046,56 @@ static int read_groupable(pqdb *db, const char *cdir, pqdb_error *err)
 }
 
 /* ---- open ---- */
-static int open_internal(const char *base, const char *user, const char *cdir, const pqdb_search *search, pqdb **out,
-                         pqdb_error *err)
+/* the layer the package pins are read from (section 3.10), at `path`: the user handle when it is the user layer's own file
+ * (the system scope), else opened read-only, an older one migrated in memory (this reader may not write it), none when
+ * the file is absent. A layer that exists and cannot be read is a refusal by name, as any layer's.
+ * Pre: db->user and db->user_path are what the open made of the user layer. Post: S_OK with db->pkg NULL (no file) or a
+ * user layer at PQDB_SCHEMA_VERSION whose words are checked; a refusal leaves db->pkg NULL. */
+static int open_packages(pqdb *db, const char *path, const char *cdir, const pqdb_search *search, pqdb_error *err)
+{
+    int v = 0, e, st;
+    domains ds;
+    db->pkg_path = strdup(path);
+    if (!db->pkg_path)
+        return fail(err, S_UNREADABLE, "out of memory");
+    if (db->user_path && strcmp(db->user_path, path) == 0) {
+        db->pkg = db->user;
+        db->pkg_shared = 1;
+        return S_OK;
+    }
+    stamp_of(path, "", &db->seen[4]);   /* the file as it is before it is opened: a change from here on is a change */
+    stamp_of(path, "-wal", &db->seen[5]);
+    if (!exists(path, &e))
+        return e == ENOENT || e == ENOTDIR ? S_OK : fail(err, S_UNREADABLE, "%s: %s", path, strerror(e));
+    if ((st = open_layer(path, 1, &db->pkg, &v, err)) != S_OK)
+        return st;
+    if (v > 0 && v < PQDB_SCHEMA_VERSION) {
+        sqlite3 *mem;
+        if ((st = migrate_copy(db->pkg, path, v, 1, cdir, search, &mem, err)) != S_OK)
+            goto bad;
+        sqlite3_close(db->pkg);
+        db->pkg = mem;
+        v = PQDB_SCHEMA_VERSION;
+    }
+    if (v == 0) { st = fail(err, S_NOT_A_STORE, "%s: user_version 0: not a qualification store", path); goto bad; }
+    if (v != PQDB_SCHEMA_VERSION) {
+        st = fail(err, S_SCHEMA_OTHER, "%s: user_version %d, this reader reads %d", path, v, PQDB_SCHEMA_VERSION);
+        goto bad;
+    }
+    if ((st = check_store(db->pkg, path, 1, err)) != S_OK || (st = open_domains(db->pkg, path, cdir, &ds, err)) != S_OK)
+        goto bad;
+    st = check_words(db->pkg, path, &ds, err);
+    domains_close(&ds);
+    if (st == S_OK)
+        return S_OK;
+bad:
+    sqlite3_close(db->pkg);
+    db->pkg = NULL;
+    return st;
+}
+
+static int open_internal(const char *base, const char *user, const char *packages, const char *cdir,
+                         const pqdb_search *search, pqdb **out, pqdb_error *err)
 {
     pqdb *db;
     int vb = 0, vu = 0, st, e, have_base;
@@ -1068,7 +1121,7 @@ static int open_internal(const char *base, const char *user, const char *cdir, c
         goto bad;
     if (db->base && vb > 0 && vb < PQDB_SCHEMA_VERSION) {   /* an older base is migrated in memory, its file untouched */
         sqlite3 *mem;
-        if ((st = migrate_base(db->base, base, vb, cdir, search, &mem, err)) != S_OK)
+        if ((st = migrate_copy(db->base, base, vb, 0, cdir, search, &mem, err)) != S_OK)
             goto bad;
         sqlite3_close(db->base);
         db->base = mem;
@@ -1119,6 +1172,8 @@ static int open_internal(const char *base, const char *user, const char *cdir, c
         if (st != S_OK)
             goto bad;
     }
+    if (packages && (st = open_packages(db, packages, cdir, search, err)) != S_OK)
+        goto bad;
     if ((st = read_groupable(db, cdir, err)) != S_OK)
         goto bad;
     *out = db;
@@ -1130,13 +1185,19 @@ bad:
 
 int pqdb_open_at(const char *base, const char *user, const char *contract_dir, pqdb **out, pqdb_error *err)
 {
-    return open_internal(base, user, contract_dir, NULL, out, err);
+    return open_internal(base, user, NULL, contract_dir, NULL, out, err);
+}
+
+int pqdb_open_at_packages(const char *base, const char *user, const char *packages, const char *contract_dir, pqdb **out,
+                          pqdb_error *err)
+{
+    return open_internal(base, user, packages, contract_dir, NULL, out, err);
 }
 
 int pqdb_open_at_search(const char *base, const char *user, const char *contract_dir, const pqdb_search *search,
                         pqdb **out, pqdb_error *err)
 {
-    return open_internal(base, user, contract_dir, search, out, err);
+    return open_internal(base, user, NULL, contract_dir, search, out, err);
 }
 
 int pqdb_open(pqdb_scope scope, pqdb **out, pqdb_error *err)
@@ -1153,7 +1214,7 @@ int pqdb_open(pqdb_scope scope, pqdb **out, pqdb_error *err)
     } else if (scope != PQDB_SCOPE_SYSTEM) {
         return fail(err, S_UNREADABLE, "unknown scope %d", (int)scope);
     }
-    return open_internal(BASE_PATH, user, NULL, NULL, out, err);
+    return open_internal(BASE_PATH, user, SYSTEM_PATH, NULL, NULL, out, err);
 }
 
 int pqdb_base_absent(const pqdb *db)
@@ -1165,10 +1226,13 @@ void pqdb_close(pqdb *db)
 {
     if (!db)
         return;
+    if (!db->pkg_shared)
+        sqlite3_close(db->pkg);
     sqlite3_close(db->base);
     sqlite3_close(db->user);
     free(db->base_path);
     free(db->user_path);
+    free(db->pkg_path);
     free(db);
 }
 
@@ -1642,6 +1706,98 @@ int pqdb_no_figures_of(const pqdb *db, const char *format, const char *uri, cons
     if (got == 1)
         *reason = w->no_figures_reason;
     return got;
+}
+
+/* ---- plugin-hostd's own pins (section 3.10) ---- */
+#define HOST_PIN_FILES_MAX 256
+/* each pin of one origin in a layer, in byte order of (package, uri): the order plugin-hostd applies them in */
+static int host_pins_in(sqlite3 *h, pqdb_pin_origin origin, int (*each)(const pqdb_host_pin *, void *), void *ctx)
+{
+    sqlite3_stmt *ps = NULL, *fs = NULL;
+    const char *path[HOST_PIN_FILES_MAX], *sha[HOST_PIN_FILES_MAX];
+    char *own[HOST_PIN_FILES_MAX * 2];   /* the rows' text copied: a column's text lives only until the next step */
+    int rc = S_OK, step = SQLITE_DONE, nown = 0;
+    if (!h)
+        return S_OK;
+    if (sqlite3_prepare_v2(h, origin == PQDB_PINS_PACKAGE
+                               ? "SELECT pin_id, uri, package, layout, verdict, pool FROM host_pin WHERE package IS NOT NULL "
+                                 "ORDER BY package, uri"
+                               : "SELECT pin_id, uri, package, layout, verdict, pool FROM host_pin WHERE package IS NULL "
+                                 "ORDER BY uri", -1, &ps, NULL) != SQLITE_OK ||
+        sqlite3_prepare_v2(h, "SELECT path, sha256 FROM host_pin_file WHERE pin_id = ?1 ORDER BY ord", -1, &fs, NULL) != SQLITE_OK) {
+        rc = status_of(h);
+        goto out;
+    }
+    while (rc == S_OK && (step = sqlite3_step(ps)) == SQLITE_ROW) {
+        pqdb_host_pin pin;
+        int n = 0, fstep;
+        pin.uri = (const char *)sqlite3_column_text(ps, 1);
+        pin.package = (const char *)sqlite3_column_text(ps, 2);
+        pin.layout = (const char *)sqlite3_column_text(ps, 3);
+        pin.verdict = (const char *)sqlite3_column_text(ps, 4);
+        pin.pool = (const char *)sqlite3_column_text(ps, 5);
+        sqlite3_reset(fs);
+        sqlite3_bind_int64(fs, 1, sqlite3_column_int64(ps, 0));
+        while ((fstep = sqlite3_step(fs)) == SQLITE_ROW && n < HOST_PIN_FILES_MAX) {
+            if (!(own[nown++] = strdup((const char *)sqlite3_column_text(fs, 0))) ||
+                !(own[nown++] = strdup((const char *)sqlite3_column_text(fs, 1)))) {
+                fstep = SQLITE_NOMEM;
+                break;
+            }
+            path[n] = own[nown - 2];
+            sha[n] = own[nown - 1];
+            n++;
+        }
+        if (fstep != SQLITE_DONE && fstep != SQLITE_ROW) {
+            rc = fstep == SQLITE_NOMEM ? S_UNREADABLE : status_of(h);
+            break;
+        }
+        if (n == HOST_PIN_FILES_MAX && fstep == SQLITE_ROW) {   /* never a pin cut short: a pin of fewer files is another pin */
+            rc = S_NOT_A_STORE;
+            break;
+        }
+        pin.nfiles = n;
+        pin.path = path;
+        pin.sha256 = sha;
+        rc = each(&pin, ctx);
+        while (nown)
+            free(own[--nown]);
+    }
+    while (nown)
+        free(own[--nown]);
+    if (rc == S_OK && step != SQLITE_DONE)
+        rc = status_of(h);
+out:
+    sqlite3_finalize(fs);
+    sqlite3_finalize(ps);
+    return rc;
+}
+
+int pqdb_host_pins(const pqdb *db, pqdb_pin_origin origin, int (*each)(const pqdb_host_pin *, void *), void *ctx)
+{
+    /* pre: a handle, a callback and an origin of the two; post: each called once per pin of that origin's layer */
+    if (!db || !each || (origin != PQDB_PINS_LEARNED && origin != PQDB_PINS_PACKAGE))
+        return S_UNREADABLE;
+    return host_pins_in(origin == PQDB_PINS_PACKAGE ? db->pkg : db->user, origin, each, ctx);
+}
+
+int pqdb_pins_accepted(const pqdb *db, int (*each)(const char *uri, void *), void *ctx)
+{
+    sqlite3_stmt *st;
+    int rc = S_OK, step = SQLITE_DONE;
+    /* pre: a handle and a callback; post: each called once per choice of the scope's layer, in byte order of the uri */
+    if (!db || !each)
+        return S_UNREADABLE;
+    if (!db->user)
+        return S_OK;
+    if (sqlite3_prepare_v2(db->user, "SELECT uri FROM pin_accepted ORDER BY uri", -1, &st, NULL) != SQLITE_OK)
+        return status_of(db->user);
+    while (rc == S_OK && (step = sqlite3_step(st)) == SQLITE_ROW)
+        rc = each((const char *)sqlite3_column_text(st, 0), ctx);
+    if (rc == S_OK && step != SQLITE_DONE)
+        rc = status_of(db->user);
+    sqlite3_finalize(st);
+    return rc;
 }
 
 /* ---- whole records ---- */

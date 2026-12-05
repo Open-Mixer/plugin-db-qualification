@@ -1074,6 +1074,44 @@ new digest. The `file/1` digest of such an entry is not stored (the store holds 
 the record file keeps it. The round trip compares the export with the record as the base reads it. The writer's `put`
 takes plugin-qualify's records, which state the scheme themselves, and refuses `pinDigest` as a field no column holds.
 
+### 3.10 plugin-hostd's own pins (user_version 5)
+
+The owner ruled on 2026-12-05 (plugin-hostd#429, completing the ruling of 2026-11-28 that plugin-hostd reads pins and
+verdicts from this store) that every pin source plugin-hostd kept in files moves into the store, migrated, never
+measured again (2026-11-27), and that the files and their settings go:
+
+| old file (plugin-hostd 0.23) | now | written by | read by |
+| --- | --- | --- | --- |
+| the pin store `$XDG_STATE_HOME/plugin-hostd/pins` (`pin_store`): pins learned on first use | `host_pin` rows with `package` NULL, in the scope's layer | plugin-hostd, by the writer's `learned-pins` (its whole table each time) | `pqdb_host_pins(db, PQDB_PINS_LEARNED, ...)` |
+| `<pin_store>.accepted`: the user's "load anyway" over a refusal (`pin_accept`) | `pin_accepted`, in the scope's layer | plugin-hostd, by the writer's `accepted` | `pqdb_pins_accepted` |
+| `pins_dir` (`/usr/share/plugin-hostd/pins.d/*.pins`): pins packages ship | `host_pin` rows with `package` the package's name, in the system layer | the package's install scriptlet, by the writer's `package-pins` | `pqdb_host_pins(db, PQDB_PINS_PACKAGE, ...)`, in either scope |
+
+- **The tables** (`schema/qualification.sql`): `host_pin` (uri, package, layout, verdict, pool, at; one per uri and
+  package, the unique index `host_pin_key` over `(uri, ifnull(package, ''))`), `host_pin_file` (the files and their
+  SHA-256s in the pin's own order, as plugin-hostd's pin line holds them) and `pin_accepted` (uri, at). `layout` is
+  `<scheme>:<sha256>` or `-` (not learned yet); `verdict` is checked against `QUALIFICATION_PIN_VERDICTS` and `pool`
+  against `QUALIFICATION_STEP_RESULTS` (`cores`, `off`), as `word_check` lists them; the DDL holds no word.
+- **The migration** is `schema/migrations/4-to-5.sql` (no statement: the DDL creates the three tables empty; 1, 2 and
+  3 now step to 5, the same steps). The old files' pins come in by `plugin-qualification-db-write import-pins`, the same
+  rows from the same lines (the word map: a pin line's words `<uri> <path>=<sha256>[,...] <layout> [verdict=<word>]
+  [pool=<word>]`, the verb `pin_set` in front or not, to the columns of the same names): the pin store into the learned
+  pins (a learned pin the layer already holds is kept), its `.accepted` into `pin_accepted`, and with `--pins-dir` every
+  `*.pins` file into the pins of the package named by the file. An imported state file is renamed `<file>.imported`, so
+  a second import changes nothing; a line that is no pin refuses the whole import by name (`pin-line`), nothing written
+  and nothing renamed. plugin-hostd runs `import-pins` of its scope at every start, before it reads the store.
+- **A package's pins** are imported at its install: its scriptlet runs `plugin-qualification-db-write package-pins
+  --scope system --package <name> <file>...`, which replaces that package's pins; with no file (its uninstall) it
+  removes them. The package ships the pin lines as data, never as a `pins.d` file plugin-hostd reads.
+- **The user scope reads the system layer for the package pins only** (an amendment of section 2's "neither reads the
+  other's layer", by this ruling): packages install system-wide, and a user's daemon must hold their refusals.
+  `pqdb_open(PQDB_SCOPE_USER)` opens `/var/lib/omx/qualification/qualification.sqlite` read-only (an older one migrated
+  in memory, as an older base), reads no record of it, and `pqdb_changed` watches it too. The tests name it with
+  `pqdb_open_at_packages`; the command with `pins --packages <path>`.
+- **The command** `plugin-qualification-db pins` prints every pin as plugin-hostd's pin line: `learned <pin>`,
+  `package <name> <pin>` and `accepted <uri>` lines (`test/test_host_pins.sh`).
+- **When plugin-hostd reads them** (its ruling of 2026-12-03): at start, before an add or a plan, on `pin_reload`, and
+  when a verdict is written (`pin_changed`); never by an idle tick.
+
 ## 4. Merge semantics
 
 - **Per whole record.** A reader's result is one record at one cell. The SHADOW KEY is (`sha256`, `format`, `uri`,

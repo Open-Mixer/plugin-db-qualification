@@ -101,6 +101,35 @@ $WRITE import-pins --scope user --root "$T/layer" --state-dir "$T/state2" --cont
 grep -q "refused: pin-line" "$T/err" || fail "the bad line is not refused by name"
 [ -f "$T/state2/plugin-hostd/pins" ] || fail "a refused import renamed the old file"
 
+# a layer at 4 (the tables of 5 absent), with its domains listed or none, is migrated to 5 on open and keeps its rows; a
+# layer that lists no domain checks no word after it either (the host_pin rows of word_check need the qualification
+# domain listed: a foreign key)
+for domains in listed none; do
+    mkdir -p "$T/v4-$domains"
+    printf 'lv2:http://example.org/keep\n' | $WRITE accepted --scope user --root "$T/v4-$domains" --contract-dir "$CDIR" \
+        || fail "the layer to take back to 4 ($domains)"
+    python3 - "$T/v4-$domains/qualification.sqlite" "$domains" <<'PY' || fail "the layer at 4 ($domains)"
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("PRAGMA foreign_keys = OFF")
+db.execute("DELETE FROM word_check WHERE tbl = 'host_pin'")
+if sys.argv[2] == "none":
+    db.execute("DELETE FROM word_check")
+    db.execute("DELETE FROM store_domain")
+db.execute("CREATE TABLE keep AS SELECT * FROM pin_accepted")   # what 4 held, by another name: 5's tables go
+for t in ("host_pin_file", "host_pin", "pin_accepted"):
+    db.execute("DROP TABLE %s" % t)
+db.execute("DROP TABLE keep")
+db.execute("PRAGMA user_version = 4")
+db.commit()
+PY
+    "$CMD" pins --base "$T/none.sqlite" --user "$T/v4-$domains/qualification.sqlite" --contract-dir "$CDIR" > "$T/v4.out" 2>&1 \
+        || fail "a layer at 4 ($domains) is not migrated: $(cat "$T/v4.out")"
+    v=$(python3 -c 'import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute("PRAGMA user_version").fetchone()[0])' \
+        "$T/v4-$domains/qualification.sqlite")
+    [ "$v" = 5 ] || fail "the layer at 4 ($domains) is at $v after the open"
+done
+
 if [ "$fails" -ne 0 ]; then
     echo "test_host_pins: $fails failed"
     exit 1

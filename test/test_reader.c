@@ -1381,8 +1381,10 @@ static const struct pin_case PIN_CASES[] = {
     { "urn:pin-conditional-none", "isolated", NULL, 0 },
     { "urn:pin-unsuitable", "refused", NULL, 0 },
     { "urn:pin-unknown", NULL, NULL, 0 },
-    { "urn:pin-isolated-step", "isolated", "cores", 0 },
+    /* a step's isolated never stands over the verdict's in-process; a refused step stands (#131) */
+    { "urn:pin-isolated-step", "in-process", "cores", 0 },
     { "urn:pin-refused-step", "refused", NULL, 0 },
+    { "urn:pin-unknown-isolated-step", "isolated", NULL, 0 },
     { "urn:pin-not-run-step", NULL, NULL, 0 },
     { "urn:pin-pool-off", "in-process", "off", 0 },
     { "urn:pin-pool-not-asked", "in-process", NULL, 0 },

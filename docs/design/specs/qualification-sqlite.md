@@ -1368,9 +1368,19 @@ nothing is migrated. The reader gains two functions:
   whole pin (unpinnable, or no layout). The rule, from the rows, in order: the host's verdict (not measured, `unknown` or
   none: no word; `unsuitable`: `refused`; `suitable`: `in-process`; `conditional`: `in-process` when it has a reason of
   rating `conditional` and every such reason's code is groupable, else `isolated`), then the record's `isolated` step
-  (`isolated` or `refused` is the word; `not-run` leaves none), then the history adjustment as the store records it
+  (`refused` is the word whatever the verdict gave; `isolated` is the word only over a verdict word of `isolated` or
+  none, never over `in-process`; `not-run` leaves none), then the history adjustment as the store records it
   (the latest `record_history` block of `history_class`, any class for NULL, that holds a `history_verdict` of the
   host: its `adjusted` word, none for a NULL), then its `pool` step (`cores` or `off`; none for `refused`).
+- **A step's `isolated` never isolates a plugin its verdict lets share a worker** (decided 2026-12-05 under the owner's
+  ruling of that day, plugin-qualify#268, that every plugin is qualified before use as plugin-hostd does). The step is
+  the answer to a verdict that asked for it (plugin-qualify's `owesIsolated`: a conditional rating, a memory gap, a
+  crashed or hung probe), and `isolated` says the plugin ran alone, not that it must. A record keeps its step when the
+  question goes away: on the Zynthian Pi 5 store of 2026-12-05, 1114 of 1623 records are `suitable` and RT-safe under
+  `omx-clap-host` and hold an `isolated` step taken while the Pi profiles' memory read unmeasured; the rule as first
+  written pinned every one `isolated`, and plugin-hostd ran each in a worker of its own (plugin-hostd#421: a guitar
+  rack of 7 in 7 workers). plugin-qualify's own re-judge already reads it this way (`pluginWithVerdictOnly`: the step
+  is read only where the rating's word is `isolated`). A `refused` step is a run that failed and still stands.
 - **The groupable codes are the qualification domain's** (owner ruling 2026-11-28): the item
   `QUALIFICATION_GROUPABLE_CONDITIONAL_CODES` (qualification domain 0.1.2, plugin-hostd's `contract.d`) declares them
   once; the reader reads its words at open, and an installed domain older than 0.1.2 refuses the open as

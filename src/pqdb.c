@@ -1559,7 +1559,14 @@ int pqdb_pin_of(const pqdb *db, const pqdb_result *r, const char *host, const ch
         const char *step = (const char *)sqlite3_column_text(st, 0), *result = (const char *)sqlite3_column_text(st, 1);
         if (strcmp(step, "isolated") == 0 && !isolated_seen) {
             isolated_seen = 1;
-            verdict = strcmp(result, "isolated") == 0 ? "isolated" : strcmp(result, "refused") == 0 ? "refused" : NULL;
+            /* refused stands whatever the verdict gave; isolated says the plugin ran alone, not that it must, so it
+             * never stands over the verdict's in-process (spec section 3.7, #131) */
+            if (strcmp(result, "refused") == 0)
+                verdict = "refused";
+            else if (strcmp(result, "isolated") == 0)
+                verdict = verdict && strcmp(verdict, "in-process") == 0 ? verdict : "isolated";
+            else
+                verdict = NULL;
         } else if (strcmp(step, "pool") == 0 && !pool_seen) {
             pool_seen = 1;
             pool = strcmp(result, "cores") == 0 ? "cores" : strcmp(result, "off") == 0 ? "off" : NULL;

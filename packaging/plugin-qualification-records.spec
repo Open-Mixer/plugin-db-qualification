@@ -21,7 +21,7 @@
 %global qual_dir %{_datadir}/omx/qualification
 
 Name: plugin-qualification-records
-Version: 0.1.11
+Version: 0.1.12
 Release: 2026112803%{?dist}
 Summary: The qualification layer of plugin-db: records of OpenMixer plugin sets
 License: GPL-3.0-or-later
@@ -188,6 +188,12 @@ done
 %{_mandir}/man1/plugin-qualification-db-write.1*
 
 %changelog
+* Sat Dec 05 2026 Pau Aliagas <linuxnow@gmail.com> - 0.1.12-1
+- Store user_version 5: plugin-hostd's learned pins, the user's pin_accept
+  choices and the packages' pins as tables; the writer's learned-pins,
+  accepted, package-pins and import-pins; the reader's pqdb_host_pins and
+  pqdb_pins_accepted (plugin-hostd#429, #134)
+
 * Tue Dec 01 2026 Pau Aliagas <linuxnow@gmail.com> - 0.1.11-1
 - x86-64 Job measures the LV2 packages the console serves; build-package
   follows plugin-qualify 0.20's per-cell sets (#115)

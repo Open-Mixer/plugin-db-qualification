@@ -512,6 +512,7 @@ PINS = [
     ("pool-not-asked", "suitable", (), (("pool", "not-asked"),)),
     ("unsuitable-pool", "unsuitable", (), (("pool", "cores"),)),
     ("conditional-isolated-step", "conditional", (("conditional", "hosting.rt-safety.allocations"),), (("isolated", "isolated"),)),
+    ("unknown-isolated-step", "unknown", (), (("isolated", "isolated"),)),
 ]
 X86_CLASS, PI_CLASS = "x86_64/5-8/2.5-3.5GHz", "aarch64/4/2-2.5GHz"
 # the history adjustment (adjust --history): (case, blocks), each block (host class, [(host, measured, adjusted)])

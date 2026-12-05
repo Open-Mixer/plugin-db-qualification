@@ -27,6 +27,21 @@ plugin-qualification-db-write \- put and delete records in the OpenMixer qualifi
 .I word
 .RB [ \-\-contract\-dir
 .IR dir ]
+.br
+.B plugin-qualification-db-write learned-pins
+|
+.B accepted
+.B \-\-scope
+.IR user | system
+.br
+.B plugin-qualification-db-write package-pins \-\-scope system \-\-package
+.I name
+.RI [ file ...]
+.br
+.B plugin-qualification-db-write import-pins \-\-scope
+.IR user | system
+.RB [ \-\-pins\-dir
+.IR dir ]
 .SH DESCRIPTION
 .B put
 reads one qualification record, the JSON document of plugin-qualify.qualification-record/1, on standard input and
@@ -37,6 +52,26 @@ SHA-256 the one of the entry at that path.
 .PP
 .B delete
 removes the layer's record of a key; a key the layer does not hold is not an error. Nothing is deleted from the base.
+.PP
+plugin-hostd's own pins (the store spec, section 3.10) are pin lines, plugin-hostd's pin_set words
+.RI ( uri " " path = sha256 [, ...] " " layout
+.RB [ verdict= \fIword\fR]
+.RB [ pool= \fIword\fR]),
+the verb in front or not.
+.B learned-pins
+reads them on standard input and replaces every pin the daemon learned in the scope's layer;
+.B accepted
+reads one uri per line and replaces the user's choices (pin_accept). plugin-hostd runs both with its whole table.
+.B package-pins
+replaces the pins of one package with the pin lines of its files: a package's install scriptlet runs it, and with no
+file (its uninstall) the package's pins are removed.
+.B import-pins
+brings plugin-hostd's old files into the store, never measuring again: the pin store
+($XDG_STATE_HOME/plugin-hostd/pins, else ~/.local/state/plugin-hostd/pins) into the learned pins, its .accepted into
+the choices, and with
+.B \-\-pins\-dir
+every *.pins file of that directory into the pins of the package named by the file. An imported state file is renamed
+<file>.imported; a line that is no pin is refused (pin-line) and nothing is written or renamed.
 .PP
 A layer of an older store version is migrated in place first (the installed migrations/<from>-to-<to>.sql beside the
 DDL): a backup copy <layer>.user_version-<from> is written beside it, and every row is kept in one transaction; a word

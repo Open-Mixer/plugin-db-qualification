@@ -22,6 +22,10 @@ static void usage(void)
         "           --pkg-distro D --pkg-arch A] [--binary-path P] [--layer user|base] [--records] --json [common options]\n"
         "       plugin-qualification-db counts [--layer user|base] --json [common options]\n"
         "       plugin-qualification-db check [common options]\n"
+        "       plugin-qualification-db pins [--packages PATH] [common options]\n"
+        "  (plugin-hostd's own pins, section 3.10: learned <pin>, package <name> <pin> and accepted <uri> lines, a pin as\n"
+        "  plugin-hostd's pin_set words; --packages names the layer the package pins are read from, the system layer's\n"
+        "  under --scope)\n"
         "common options: --base PATH --user PATH --contract-dir DIR | --scope user|system\n"
         "  (absent: PLUGIN_QUALIFICATION_DB_BASE, PLUGIN_QUALIFICATION_DB_USER, OMX_CONTRACT_PATH, then the installed\n"
         "  places; --user '' reads no user layer; --scope opens the production places of that scope and takes neither\n"
@@ -200,6 +204,46 @@ static int check_key(const pqdb_result *r, void *ctx)
     return 0;
 }
 
+/* one word of a pin line as plugin-hostd writes it (its words_write): in double quotes, a double quote escaped, when it is
+ * empty or holds a blank or a double quote; else as it is */
+static void pin_word(const char *w)
+{
+    if (*w && !strpbrk(w, " \t\r\n\"")) { fputs(w, stdout); return; }
+    putchar('"');
+    for (; *w; w++) {
+        if (*w == '"') putchar('\\');
+        putchar(*w);
+    }
+    putchar('"');
+}
+
+/* a pin as one line: learned <pin> or package <name> <pin>, the pin as pin_set's words (plugin-hostd's pin line).
+ * Pre: a pin pqdb_host_pins gave. Post: one line on stdout; 0, so the walk goes on */
+static int print_pin(const pqdb_host_pin *pin, void *ctx)
+{
+    (void)ctx;
+    if (pin->package) { fputs("package ", stdout); pin_word(pin->package); putchar(' '); }
+    else fputs("learned ", stdout);
+    pin_word(pin->uri);
+    putchar(' ');
+    for (int i = 0; i < pin->nfiles; i++)
+        printf("%s%s=%s", i ? "," : "", pin->path[i], pin->sha256[i]);
+    printf(" %s", pin->layout);
+    if (pin->verdict) printf(" verdict=%s", pin->verdict);
+    if (pin->pool) printf(" pool=%s", pin->pool);
+    putchar('\n');
+    return 0;
+}
+
+static int print_accepted(const char *uri, void *ctx)
+{
+    (void)ctx;
+    fputs("accepted ", stdout);
+    pin_word(uri);
+    putchar('\n');
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *base = NULL, *user = NULL, *cdir = NULL, *scope = NULL, *layer = NULL;
@@ -211,23 +255,26 @@ int main(int argc, char **argv)
     pqdb_error err;
     const char *verb;
     char homepath[4096];
-    int is_query, is_counts, is_check;
+    int is_query, is_counts, is_check, is_pins;
+    const char *packages = NULL;
 
     if (argc < 2) { usage(); return 2; }
     verb = argv[1];
     is_query = strcmp(verb, "query") == 0; is_counts = strcmp(verb, "counts") == 0; is_check = strcmp(verb, "check") == 0;
-    if (!is_query && !is_counts && !is_check) { usage(); return 2; }
+    is_pins = strcmp(verb, "pins") == 0;
+    if (!is_query && !is_counts && !is_check && !is_pins) { usage(); return 2; }
     for (int i = 2; i < argc; i++) {
         const char *a = argv[i];
         const char **target = NULL;
         int *num = NULL;
-        if (strcmp(a, "--json") == 0 && !is_check) { json = 1; continue; }
+        if (strcmp(a, "--json") == 0 && !is_check && !is_pins) { json = 1; continue; }
         if (strcmp(a, "--records") == 0 && is_query) { records = 1; continue; }
         if (strcmp(a, "--base") == 0) target = &base;
         else if (strcmp(a, "--user") == 0) { target = &user; have_user = 1; }
         else if (strcmp(a, "--contract-dir") == 0) target = &cdir;
         else if (strcmp(a, "--scope") == 0) target = &scope;
-        else if (strcmp(a, "--layer") == 0 && !is_check) target = &layer;
+        else if (strcmp(a, "--layer") == 0 && !is_check && !is_pins) target = &layer;
+        else if (strcmp(a, "--packages") == 0 && is_pins) target = &packages;
         else if (!is_query) { usage(); return 2; }
         else if (strcmp(a, "--sha256") == 0) target = &sha;
         else if (strcmp(a, "--format") == 0) target = &format;
@@ -254,13 +301,13 @@ int main(int argc, char **argv)
             *target = argv[i];
         }
     }
-    if (!is_check && !json) { usage(); return 2; }
+    if (!is_check && !is_pins && !json) { usage(); return 2; }
     if (layer && strcmp(layer, "user") != 0 && strcmp(layer, "base") != 0) { fprintf(stderr, "--layer is user or base\n"); return 2; }
     /* at a cell the results are the claimants' (pqdb_each follows the claim: section 4), so a record is the one that claims it */
     if (records && (rate >= 0) != (quantum >= 0)) { fprintf(stderr, "--records at a cell takes --rate and --quantum together\n"); return 2; }
     if (scope) {
         if (strcmp(scope, "user") != 0 && strcmp(scope, "system") != 0) { fprintf(stderr, "--scope is user or system\n"); return 2; }
-        if (base || have_user || cdir) { fprintf(stderr, "--scope opens the production places: it takes neither --base, --user nor --contract-dir\n"); return 2; }
+        if (base || have_user || cdir || packages) { fprintf(stderr, "--scope opens the production places: it takes neither --base, --user nor --contract-dir\n"); return 2; }
         if (pqdb_open(strcmp(scope, "system") == 0 ? PQDB_SCOPE_SYSTEM : PQDB_SCOPE_USER, &db, &err) != 0) {
             if (is_check) printf("%s %s\n", err.code, err.message);
             else fprintf(stderr, "%s %s\n", err.code, err.message);
@@ -283,7 +330,8 @@ int main(int argc, char **argv)
 
         /* the rehash's search places (spec section 3.8): the command reads them, the library reads no environment */
         pqdb_search search = { getenv("HOME"), getenv("CLAP_PATH"), getenv("LV2_PATH") };
-        if (pqdb_open_at_search(base, user, cdir, &search, &db, &err) != 0) {
+        if ((packages ? pqdb_open_at_packages(base, user, packages, cdir, &db, &err)
+                      : pqdb_open_at_search(base, user, cdir, &search, &db, &err)) != 0) {
             if (is_check)
                 printf("%s %s\n", err.code, err.message);
             else
@@ -292,7 +340,7 @@ int main(int argc, char **argv)
         }
     }
     /* no silent hole: an absent base is an empty base layer, and the answer says so (on stderr: stdout holds records only) */
-    if (pqdb_base_absent(db) && !is_check)
+    if (pqdb_base_absent(db) && !is_check && !is_pins)
         fprintf(stderr, "plugin-qualification-db: base-absent: %s: the base layer is empty\n", base ? base : INSTALLED_BASE);
     if (is_check) {
         checker c;
@@ -318,6 +366,17 @@ int main(int argc, char **argv)
         }
         puts(pqdb_base_absent(db) ? "ok base-absent" : "ok");
         pqdb_close(db);
+        return 0;
+    }
+    if (is_pins) {
+        int rc = pqdb_host_pins(db, PQDB_PINS_LEARNED, print_pin, NULL);
+        if (rc == 0) rc = pqdb_host_pins(db, PQDB_PINS_PACKAGE, print_pin, NULL);
+        if (rc == 0) rc = pqdb_pins_accepted(db, print_accepted, NULL);
+        pqdb_close(db);
+        if (rc != 0) {
+            fprintf(stderr, "%s\n", pqdb_code(rc) ? pqdb_code(rc) : "qualification-db.unreadable");
+            return 1;
+        }
         return 0;
     }
     if (is_counts) {

@@ -347,7 +347,9 @@ if [ -n "$shim" ] && [ -n "${PQDB_TEST_CONTRACTDIR:-}" ]; then
     [ $rc -eq 0 ] || note "--scope user exited $rc: $usr"
     case "$usr" in *2222222222222222222222222222222222222222222222222222222222222222*) ;; *) note "--scope user does not read the home's layer" ;; esac
     case "$usr" in *1111111111111111111111111111111111111111111111111111111111111111*|*3333333333333333333333333333333333333333333333333333333333333333*) note "--scope user read the system layer or XDG_DATA_HOME's" ;; esac
-    if grep -q '/var/lib/omx/qualification' "$root/trace"; then note "--scope user touched the system layer"; fi
+    # the user scope opens the system layer for its package pins alone (section 3.10, plugin-hostd#429); no record of it
+    # is read (above)
+    if ! grep -q '/var/lib/omx/qualification' "$root/trace"; then note "--scope user did not look for the package pins"; fi
     rm -rf "$root"
 else
     echo "skip   --scope under the shim: no shim or no PQDB_TEST_CONTRACTDIR"

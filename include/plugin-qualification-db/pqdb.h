@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define PQDB_SCHEMA_VERSION 4
+#define PQDB_SCHEMA_VERSION 5
 
 typedef struct pqdb pqdb;                          /* an opened base and user layer; opaque */
 typedef enum { PQDB_SCOPE_USER, PQDB_SCOPE_SYSTEM } pqdb_scope;
@@ -32,6 +32,10 @@ typedef struct { const char *code; char message[256]; } pqdb_error;  /* names th
 int  pqdb_open(pqdb_scope scope, pqdb **out, pqdb_error *err);
 /* TEST AND COMMAND ONLY: the base, the user layer (NULL: none) and the contract directory, given (NULL: the installed one). */
 int  pqdb_open_at(const char *base, const char *user, const char *contract_dir, pqdb **out, pqdb_error *err);
+/* TEST AND COMMAND ONLY: pqdb_open_at, and the layer the package pins are read from (section 3.10; NULL: none). The
+   production open reads them from the system layer in either scope. Added at 0.1.12; the soname is kept. */
+int  pqdb_open_at_packages(const char *base, const char *user, const char *packages, const char *contract_dir, pqdb **out,
+                           pqdb_error *err);
 /* TEST AND COMMAND ONLY: where the rehash of a layer from 3 to 4 looks for a record's installed files (spec section 3.8):
    the home a leading ~ stands for, and the CLAP and LV2 search paths, each ':'-separated. A NULL field (or search NULL)
    is the default: the home of getpwuid(geteuid()), the format's default path. The library reads no environment: the
@@ -144,6 +148,26 @@ int  pqdb_pin_of(const pqdb *db, const pqdb_result *r, const char *host, const c
    The user layer first, then the base. 0 when none, a refusal status otherwise. */
 int  pqdb_no_figures_of(const pqdb *db, const char *format, const char *uri, const char *host, int n,
                         const char *const *path, const char *const *sha256, const char **reason);
+
+/* plugin-hostd's own pins (this repository's qualification store spec, section 3.10; plugin-hostd#429): a pin it learned
+   on first use, kept in the scope's layer, or a pin a package shipped, imported at install into the system layer, which
+   the reader reads in either scope. `package` is NULL for a learned pin, else the package's name; `layout` is
+   `<scheme>:<sha256>` or `-` (not learned yet); `verdict` a word of QUALIFICATION_PIN_VERDICTS and `pool` `cores` or
+   `off`, each NULL for none; the files in the pin's own order. Every string is valid until each returns. */
+typedef enum { PQDB_PINS_LEARNED, PQDB_PINS_PACKAGE } pqdb_pin_origin;
+typedef struct {
+    const char *uri, *package, *layout, *verdict, *pool;
+    int nfiles;
+    const char *const *path, *const *sha256;
+} pqdb_host_pin;
+/* Calls each(pin, ctx) for every pin of `origin`: the learned ones in byte order of the uri, the packages' in byte order of
+   (package, uri). A non-zero return of each stops the walk and is returned. 0 (no layer is no pin), or a refusal status.
+   Added at 0.1.12. */
+int  pqdb_host_pins(const pqdb *db, pqdb_pin_origin origin, int (*each)(const pqdb_host_pin *, void *), void *ctx);
+/* Calls each(uri, ctx) for every plugin the user chose to load over a refusal (plugin-hostd's pin_accept), kept in the
+   scope's layer, in byte order of the uri. A non-zero return of each stops the walk and is returned. 0, or a refusal
+   status. Added at 0.1.12. */
+int  pqdb_pins_accepted(const pqdb *db, int (*each)(const char *uri, void *), void *ctx);
 
 /* 1 when a layer the handle opened is no longer the file it opened (device, inode, size or modification time of the file
    or of its -wal), or a layer absent at the open now exists; 0 otherwise. It opens nothing and reads no row: a program

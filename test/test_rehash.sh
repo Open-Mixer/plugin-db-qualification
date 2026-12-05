@@ -47,7 +47,7 @@ open_layer
 got=$(sql "$layer" "SELECT f.scheme || ' ' || f.sha256 FROM record_file f WHERE f.path = 'Fx.clap' LIMIT 1")
 [ "$got" = "file/1 $whole_one" ] && ok "a record whose installed file is other bytes is kept file/1" || bad "the other bytes: '$got'"
 grep -q '0 records rehashed from their installed files (elf-load/1), 2 kept file/1' "$work/err" && ok "stderr names 0 rehashed, 2 kept" || bad "stderr: $(cat "$work/err")"
-[ "$(sql "$layer" "PRAGMA user_version")" = 4 ] && ok "the layer is at 4" || bad "the layer is at $(sql "$layer" "PRAGMA user_version")"
+[ "$(sql "$layer" "PRAGMA user_version")" = 5 ] && ok "the layer is at 5 (the store's version)" || bad "the layer is at $(sql "$layer" "PRAGMA user_version")"
 [ -f "$layer.user_version-3" ] && ok "the layer at 3 is kept beside it" || bad "no backup of the layer at 3"
 # 2: the very file installed: rehashed, the key follows; the absent one kept
 cp "$work/layer-3.sqlite" "$layer"; rm -f "$layer.user_version-3"
@@ -65,5 +65,5 @@ n=$(sql "$layer" "SELECT count(*) FROM record")
 # a second open changes nothing
 cp "$layer" "$work/after"
 open_layer
-cmp -s "$layer" "$work/after" && ok "a layer at 4 is not touched again" || bad "a second open changed the layer"
+cmp -s "$layer" "$work/after" && ok "a layer at the store's version is not touched again" || bad "a second open changed the layer"
 exit "$fail"

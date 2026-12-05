@@ -467,6 +467,8 @@ WORDS = {
     ("no_figures", "format"): [("plugin-db", "PLUGIN_DB_ADDRESS_FORMATS")],
     ("no_figures", "host"): _PROFILE,
     ("no_figures", "reason"): [_q("NO_FIGURES_REASONS")],
+    ("host_pin", "verdict"): [_q("PIN_VERDICTS")],
+    ("host_pin", "pool"): [_q("STEP_RESULTS")],
     ("cost_entry", "host"): _PROFILE,
     ("tier", "host"): _PROFILE,
     ("record", "adapter_host"): [_q("ADAPTER_HOSTS")],
@@ -1052,6 +1054,64 @@ def _plugin(cur, p):
     return row[0] if row else None
 
 
+def _in_layer(path, version, checker, schema, write):
+    """One transaction of `write(cursor)` in the layer at `path`. Pre: `write` raises Refusal for anything it refuses.
+    Post: the layer holds what `write` wrote, all of it, or (on any exception) nothing of it: an existing layer (an older
+    one migrated first, _open_layer) is rolled back, and a missing one is never created; a new layer is built from the DDL
+    in a temporary file beside it and renamed into place only once `write` committed."""
+    outdir = os.path.dirname(os.path.abspath(path))
+    if os.path.exists(path):
+        db = _open_layer(path, version, checker, schema)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                write(db.cursor())
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+        finally:
+            db.close()
+        return
+    made = not os.path.isdir(outdir)
+    os.makedirs(outdir, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".qualification-", suffix=".tmp", dir=outdir)
+    os.close(fd)
+    try:
+        os.unlink(tmp)
+        db = sqlite3.connect(tmp, isolation_level=None)
+        try:
+            db.execute("PRAGMA page_size = 4096")
+            db.execute("PRAGMA journal_mode = DELETE")
+            db.execute("PRAGMA foreign_keys = ON")
+            cur = db.cursor()
+            cur.execute("BEGIN")
+            # the DDL and the first write in ONE transaction: a statement of its own each would be a sync each (a
+            # daemon's first learned pin waited on dozens, plugin-hostd#429)
+            with open(schema, encoding="utf-8") as f:
+                for stmt in _statements(f.read()):
+                    cur.execute(stmt)
+            cur.execute("INSERT INTO store_info (one, user_layer, record_schema, built_from) VALUES (1, 1, ?, NULL)", (RECORD_SCHEMA,))
+            write(cur)
+            cur.execute("COMMIT")
+            db.execute(f"PRAGMA user_version = {version}")
+        finally:
+            db.close()
+        os.replace(tmp, path)
+    except BaseException:
+        for t in (tmp, tmp + "-journal"):
+            try:
+                os.unlink(t)
+            except FileNotFoundError:
+                pass
+        if made:
+            try:
+                os.rmdir(outdir)
+            except OSError:
+                pass
+        raise
+
+
 def put(rec, *, scope, offer, host_class, contract_dir, root=None, schema=None):
     """One record into the scope's layer, in one transaction: the layer's record of the same shadow key (sha256, format,
     uri, offer, host_class) is replaced whole. `offer` and `host_class` are the key's other words; the name of the record
@@ -1076,54 +1136,7 @@ def put(rec, *, scope, offer, host_class, contract_dir, root=None, schema=None):
     if os.path.basename(pf) != pf or not pf.endswith(suffix) or pf == suffix:
         em.refuse("file-name", "probe.file", f"{pf!r}: the name is <name>{suffix}")
     extra = dict(set_id=None, host_class=host_class, offer=offer, name=pf[: -len(suffix)])
-    outdir = os.path.dirname(os.path.abspath(path))
-    if os.path.exists(path):
-        db = _open_layer(path, version, checker, schema)
-        try:
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                _write(db.cursor(), domains, checker, rows, p, extra, label)
-                db.execute("COMMIT")
-            except BaseException:
-                db.execute("ROLLBACK")
-                raise
-        finally:
-            db.close()
-        return
-    made = not os.path.isdir(outdir)
-    os.makedirs(outdir, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".qualification-", suffix=".tmp", dir=outdir)
-    os.close(fd)
-    try:
-        os.unlink(tmp)
-        db = sqlite3.connect(tmp, isolation_level=None)
-        try:
-            db.execute("PRAGMA page_size = 4096")
-            db.execute("PRAGMA journal_mode = DELETE")
-            db.execute("PRAGMA foreign_keys = ON")
-            with open(schema, encoding="utf-8") as f:
-                db.executescript(f.read())
-            cur = db.cursor()
-            cur.execute("BEGIN")
-            cur.execute("INSERT INTO store_info (one, user_layer, record_schema, built_from) VALUES (1, 1, ?, NULL)", (RECORD_SCHEMA,))
-            _write(cur, domains, checker, rows, p, extra, label)
-            cur.execute("COMMIT")
-            db.execute(f"PRAGMA user_version = {version}")
-        finally:
-            db.close()
-        os.replace(tmp, path)
-    except BaseException:
-        for t in (tmp, tmp + "-journal"):
-            try:
-                os.unlink(t)
-            except FileNotFoundError:
-                pass
-        if made:
-            try:
-                os.rmdir(outdir)
-            except OSError:
-                pass
-        raise
+    _in_layer(path, version, checker, schema, lambda cur: _write(cur, domains, checker, rows, p, extra, label))
 
 
 def _write(cur, domains, checker, rows, p, extra, label):
@@ -1178,48 +1191,233 @@ def put_no_figures(*, scope, format, uri, host, reason, files, at, contract_dir,
         except sqlite3.IntegrityError as e:
             raise Refusal("schema-refused", f"no_figures: {e}") from e
 
-    if os.path.exists(path):
-        db = _open_layer(path, version, checker, schema)
+    _in_layer(path, version, checker, schema, write)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# plugin-hostd's own pins (spec section 3.10; plugin-hostd#429, owner ruling 2026-12-05): the pins it learned on first use
+# and the user's choices, in the scope's layer, and the pins packages ship, imported at install into the system layer.
+# ---------------------------------------------------------------------------------------------------------------------
+PIN_LAYOUT_UNKNOWN = "-"            # plugin-hostd-protocol's PHD_PIN_LAYOUT_UNKNOWN: the layout is not learned yet
+PIN_VERB = "pin_set"                # a pin line may carry the verb in front (plugin-hostd's pin store did)
+PIN_POOLS = ("cores", "off")        # the pool words a pin carries (plugin-hostd-protocol's PHD_PIN_POOLS)
+LEGACY_STATE = os.path.join("plugin-hostd", "pins")   # below the XDG state directory: plugin-hostd's old pin store
+LEGACY_ACCEPTED = ".accepted"       # beside it: the user's choices
+LEGACY_DONE = ".imported"           # an imported old file is renamed with this suffix: never imported twice
+
+
+def pin_words(line):
+    """The words of a pin line as plugin-hostd splits them (its words_read): blanks outside double quotes separate words,
+    a double quote opens or closes a quoted part, and a backslash before a double quote makes it a plain one."""
+    words, cur, quote, have, i = [], [], False, False, 0
+    while i < len(line):
+        c = line[i]
+        if c == "\\" and i + 1 < len(line) and line[i + 1] == '"':
+            cur.append('"')
+            have = True
+            i += 2
+            continue
+        if c == '"':
+            quote = not quote
+            have = True
+        elif not quote and c in " \t\r\n":
+            if have:
+                words.append("".join(cur))
+            cur, have = [], False
+        else:
+            cur.append(c)
+            have = True
+        i += 1
+    if have:
+        words.append("".join(cur))
+    return words
+
+
+def parse_pin_line(line, label):
+    """One pin line (plugin-hostd's pin_set words, the verb in front or not) as a pin: {uri, files [(path, sha256)],
+    layout, verdict, pool}; None for a blank or comment line. Pre: `line` is one line of text. Post: a pin whose words
+    are each one plugin-hostd accepts, or Refusal("pin-line") naming `label` and what is wrong."""
+    w = pin_words(line)
+    if not w or w[0].startswith("#"):
+        return None
+    if w[0] == PIN_VERB:
+        w = w[1:]
+    if not 3 <= len(w) <= 5:
+        raise Refusal("pin-line", f"{label}: {len(w)} words, a pin is <uri> <files> <layout> [verdict=<word>] [pool=<word>]")
+    uri, files_word, layout = w[0], w[1], w[2]
+    files = []
+    for item in files_word.split(","):
+        path, eq, sha = item.rpartition("=")
+        if not eq or not path or not re.fullmatch(r"[0-9a-f]{64}", sha):
+            raise Refusal("pin-line", f"{label}: {item!r} is not <path>=<sha256>")
+        files.append((path, sha))
+    if len({p for p, _ in files}) != len(files):
+        raise Refusal("pin-line", f"{label}: a file is named twice")
+    if layout != PIN_LAYOUT_UNKNOWN and not re.fullmatch(r"[a-z][a-z0-9-]*/[0-9]+:[0-9a-f]{64}", layout):
+        raise Refusal("pin-line", f"{label}: {layout!r} is not <scheme>:<sha256> or {PIN_LAYOUT_UNKNOWN}")
+    opt = {}
+    for word in w[3:]:
+        key, eq, val = word.partition("=")
+        if not eq or key not in ("verdict", "pool") or key in opt or not val:
+            raise Refusal("pin-line", f"{label}: {word!r} is not verdict=<word> or pool=<word>, each once")
+        opt[key] = val
+    if opt.get("pool") is not None and opt["pool"] not in PIN_POOLS:
+        raise Refusal("pin-line", f"{label}: pool={opt['pool']} is not one of {', '.join(PIN_POOLS)}")
+    return dict(uri=uri, files=files, layout=layout, verdict=opt.get("verdict"), pool=opt.get("pool"))
+
+
+def parse_pin_text(text, label):
+    """Every pin of a text of pin lines, in order, the later of two pins of one uri replacing the earlier (plugin-hostd's
+    rule within one file); for a package's file, a refusal of a uri is never replaced by a later pin that is not one.
+    Post: [pin] with one per uri, or Refusal("pin-line") for the first line that is no pin."""
+    out = {}
+    for n, line in enumerate(text.splitlines(), 1):
+        pin = parse_pin_line(line, f"{label}:{n}")
+        if pin is None:
+            continue
+        old = out.get(pin["uri"])
+        if old is not None and old["verdict"] == "refused" and pin["verdict"] != "refused":
+            continue
+        out[pin["uri"]] = pin
+    return list(out.values())
+
+
+def _pins_write(cur, domains, checker, pins, package, at):
+    """The pins into host_pin and host_pin_file, `package` None for learned ones. Pre: the pins are parse_pin_line's.
+    Post: every verdict is a word of its column's items, else Refusal("word-unknown") and nothing of the transaction
+    stands (the caller's _in_layer rolls it back)."""
+    _words(cur, domains, checker)
+    for pin in pins:
+        for col in ("verdict", "pool"):
+            if pin[col] is not None and not checker.ok("host_pin", col, pin[col]):
+                raise Refusal("word-unknown", f"host_pin.{col}: {pin[col]!r} is no word of {checker.describe('host_pin', col)}")
         try:
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                write(db.cursor())
-                db.execute("COMMIT")
-            except BaseException:
-                db.execute("ROLLBACK")
-                raise
-        finally:
-            db.close()
+            cur.execute("INSERT INTO host_pin (uri, package, layout, verdict, pool, at) VALUES (?, ?, ?, ?, ?, ?)",
+                        (pin["uri"], package, pin["layout"], pin["verdict"], pin["pool"], at))
+            pid = cur.lastrowid
+            for o, (path, sha) in enumerate(pin["files"]):
+                cur.execute("INSERT INTO host_pin_file (pin_id, ord, path, sha256) VALUES (?, ?, ?, ?)", (pid, o, path, sha))
+        except sqlite3.IntegrityError as e:
+            raise Refusal("schema-refused", f"host_pin {pin['uri']}: {e}") from e
+
+
+def _pin_layer(scope, root, schema, contract_dir):
+    """The layer's path, version, domains and checker every pin verb writes with."""
+    schema = schema or SCHEMA_SQL
+    domains = Domains(contract_dir)
+    return layer_path(scope, root), schema_version(schema), schema, domains, Checker(domains)
+
+
+def put_learned_pins(pins, *, scope, at, contract_dir, root=None, schema=None):
+    """plugin-hostd's learned pins, all of them: they replace every learned pin of the scope's layer in one transaction
+    (the daemon hands over its whole table, as it rewrote its old pin store). Post: the layer's learned pins are exactly
+    `pins`; the packages' pins and the records are untouched."""
+    path, version, schema, domains, checker = _pin_layer(scope, root, schema, contract_dir)
+
+    def write(cur):
+        cur.execute("DELETE FROM host_pin WHERE package IS NULL")
+        _pins_write(cur, domains, checker, pins, None, at)
+
+    _in_layer(path, version, checker, schema, write)
+
+
+def put_package_pins(pins, *, package, scope, at, contract_dir, root=None, schema=None):
+    """The pins a package ships, imported at its install (spec section 3.10): they replace every pin of that package in
+    the layer, in one transaction; no pins removes the package's (its uninstall). Pre: `package` is one word. Post: the
+    layer's pins of `package` are exactly `pins`."""
+    if not isinstance(package, str) or not re.fullmatch(r"[^\s]+", package):
+        raise Refusal("package-name", f"{package!r} is not a package name (one word)")
+    path, version, schema, domains, checker = _pin_layer(scope, root, schema, contract_dir)
+    if not pins and not os.path.exists(path):
         return
-    outdir = os.path.dirname(os.path.abspath(path))
-    os.makedirs(outdir, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".qualification-", suffix=".tmp", dir=outdir)
-    os.close(fd)
-    try:
-        os.unlink(tmp)
-        db = sqlite3.connect(tmp, isolation_level=None)
-        try:
-            db.execute("PRAGMA page_size = 4096")
-            db.execute("PRAGMA journal_mode = DELETE")
-            db.execute("PRAGMA foreign_keys = ON")
-            with open(schema, encoding="utf-8") as f:
-                db.executescript(f.read())
-            cur = db.cursor()
-            cur.execute("BEGIN")
-            cur.execute("INSERT INTO store_info (one, user_layer, record_schema, built_from) VALUES (1, 1, ?, NULL)", (RECORD_SCHEMA,))
-            write(cur)
-            cur.execute("COMMIT")
-            db.execute(f"PRAGMA user_version = {version}")
-        finally:
-            db.close()
-        os.replace(tmp, path)
-    except BaseException:
-        for t in (tmp, tmp + "-journal"):
-            try:
-                os.unlink(t)
-            except FileNotFoundError:
-                pass
-        raise
+
+    def write(cur):
+        cur.execute("DELETE FROM host_pin WHERE package = ?", (package,))
+        _pins_write(cur, domains, checker, pins, package, at)
+
+    _in_layer(path, version, checker, schema, write)
+
+
+def put_accepted(uris, *, scope, at, contract_dir, root=None, schema=None):
+    """The user's choices (plugin-hostd's pin_accept), all of them: they replace the layer's in one transaction. Post: the
+    layer's pin_accepted holds exactly `uris`."""
+    path, version, schema, domains, checker = _pin_layer(scope, root, schema, contract_dir)
+    if not uris and not os.path.exists(path):
+        return
+
+    def write(cur):
+        _words(cur, domains, checker)
+        cur.execute("DELETE FROM pin_accepted")
+        for uri in sorted(set(uris)):
+            if not uri or "\n" in uri:
+                raise Refusal("pin-line", f"{uri!r} is no plugin uri")
+            cur.execute("INSERT INTO pin_accepted (uri, at) VALUES (?, ?)", (uri, at))
+
+    _in_layer(path, version, checker, schema, write)
+
+
+def legacy_state_dir():
+    """Where plugin-hostd kept its pin store before 5, as its old pin_store default found it: $XDG_STATE_HOME, else
+    $HOME/.local/state, else the effective user's home's."""
+    state, home = os.environ.get("XDG_STATE_HOME"), os.environ.get("HOME")
+    if state:
+        return state
+    return os.path.join(home or pwd.getpwuid(os.geteuid()).pw_dir, ".local", "state")
+
+
+def import_legacy(*, scope, at, contract_dir, root=None, schema=None, state_dir=None, pins_dir=None):
+    """The migration of plugin-hostd's old pin files into the store (spec section 3.10): the pin store
+    (<state>/plugin-hostd/pins) into the learned pins, its `.accepted` beside it into the user's choices, and, in the system
+    `pins_dir` given (the old /usr/share/plugin-hostd/pins.d, which the plugin-hostd package's scriptlet names), every
+    *.pins file of it into the pins of the package named by the file (its name without .pins); a package owns those
+    files, so they are not renamed, and a second import replaces the same rows. The same
+    pins from the same lines, never a measurement. Pre: none. Post: each old file of the scope that was read is renamed
+    <file>.imported, so a second run imports nothing; a learned pin the layer already holds is kept over the old file's;
+    a line that is no pin refuses the whole import by name and nothing is written or renamed. Returns the counts."""
+    state = os.path.join(state_dir or legacy_state_dir(), LEGACY_STATE)
+    done = {"learned": 0, "accepted": 0, "package": 0}
+    renames = []
+    learned = accepted = None
+    if os.path.isfile(state):
+        with open(state, encoding="utf-8", errors="surrogateescape") as f:
+            learned = parse_pin_text(f.read(), state)
+        renames.append(state)
+    if os.path.isfile(state + LEGACY_ACCEPTED):
+        with open(state + LEGACY_ACCEPTED, encoding="utf-8", errors="surrogateescape") as f:
+            accepted = [l.strip() for l in f if l.strip() and not l.startswith("#")]
+        renames.append(state + LEGACY_ACCEPTED)
+    packages = []
+    pdir = pins_dir
+    if pdir and os.path.isdir(pdir):
+        for name in sorted(os.listdir(pdir)):
+            if name.startswith(".") or not name.endswith(".pins") or name == ".pins":
+                continue
+            with open(os.path.join(pdir, name), encoding="utf-8", errors="surrogateescape") as f:
+                packages.append((name[: -len(".pins")], parse_pin_text(f.read(), os.path.join(pdir, name))))
+    if learned is None and accepted is None and not packages:
+        return done
+    path, version, schema, domains, checker = _pin_layer(scope, root, schema, contract_dir)
+
+    def write(cur):
+        _words(cur, domains, checker)
+        if learned:
+            have = {r[0] for r in cur.execute("SELECT uri FROM host_pin WHERE package IS NULL")}
+            new = [p for p in learned if p["uri"] not in have]
+            _pins_write(cur, domains, checker, new, None, at)
+            done["learned"] = len(new)
+        if accepted:
+            for uri in sorted(set(accepted)):
+                cur.execute("INSERT OR IGNORE INTO pin_accepted (uri, at) VALUES (?, ?)", (uri, at))
+            done["accepted"] = len(set(accepted))
+        for package, pins in packages:
+            cur.execute("DELETE FROM host_pin WHERE package = ?", (package,))
+            _pins_write(cur, domains, checker, pins, package, at)
+            done["package"] += len(pins)
+
+    _in_layer(path, version, checker, schema, write)
+    for old in renames:
+        os.replace(old, old + LEGACY_DONE)
+    return done
 
 
 def delete(*, scope, sha256, format, uri, offer, host_class, root=None, schema=None, contract_dir=None):

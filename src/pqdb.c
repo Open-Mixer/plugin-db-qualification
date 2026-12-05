@@ -740,8 +740,8 @@ out:
 /* the step of a layer at `from` to PQDB_SCHEMA_VERSION, NULL for none */
 static const char *step_of(int from)
 {
-    return PQDB_SCHEMA_VERSION != 4 ? NULL : from == 1 ? PQDB_MIGRATION_1_TO_4 : from == 2 ? PQDB_MIGRATION_2_TO_4
-         : from == 3 ? PQDB_MIGRATION_3_TO_4 : NULL;
+    return PQDB_SCHEMA_VERSION != 5 ? NULL : from == 1 ? PQDB_MIGRATION_1_TO_5 : from == 2 ? PQDB_MIGRATION_2_TO_5
+         : from == 3 ? PQDB_MIGRATION_3_TO_5 : from == 4 ? PQDB_MIGRATION_4_TO_5 : NULL;
 }
 
 /* a layer at `from` taken to PQDB_SCHEMA_VERSION over the open handle `db`, as tools/qualification_db.py migrate does
@@ -819,7 +819,7 @@ static int migrate_db(sqlite3 *db, const char *path, int from, int user, const c
     }
     if ((st = exec_sql(db, step, path, "the migration's step", err)) != S_OK)
         goto rollback;
-    if ((st = rehash(db, path, search, err)) != S_OK)
+    if (from < 4 && (st = rehash(db, path, search, err)) != S_OK)   /* the rehash is the step of 3 to 4 alone */
         goto rollback;
     for (int i = 0; i < old.n; i++) {
         char *q;

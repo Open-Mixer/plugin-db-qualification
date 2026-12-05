@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
--- The qualification store, user_version 4 (this repository's qualification store spec, section 3.3, verbatim, with
+-- The qualification store, user_version 5 (this repository's qualification store spec, section 3.3, verbatim, with
 -- WORD(c) and RELPATH(c) written out as section 3.2 defines them). The writer sets PRAGMA user_version last.
 CREATE TABLE store_info (
   one            INTEGER PRIMARY KEY CHECK (one = 1),
@@ -432,6 +432,8 @@ CREATE TABLE memory_run_cell (             -- memoryRun.cells[]
   ord INTEGER NOT NULL,
   rate INTEGER NOT NULL, quantum INTEGER NOT NULL,
   outcome TEXT NOT NULL CHECK ((length(outcome) > 0 AND instr(outcome, ' ') = 0 AND instr(outcome, char(9)) = 0 AND instr(outcome, char(10)) = 0)),
+  mem_limit_bytes INTEGER,                 -- memoryLimit.bytes, NULL when the cell did not end at the bound
+  mem_limit_mechanism TEXT CHECK (mem_limit_mechanism IS NULL OR (length(mem_limit_mechanism) > 0 AND instr(mem_limit_mechanism, ' ') = 0 AND instr(mem_limit_mechanism, char(9)) = 0 AND instr(mem_limit_mechanism, char(10)) = 0)),
   PRIMARY KEY (record_id, ord)
 ) STRICT;
 

@@ -43,12 +43,13 @@ $(BUILD):
 
 # the DDL and the migration of a user layer, as C strings: the reader migrates a user layer with the same files the writer
 # runs (spec section 3.6), and links no file of the schema package
-MIGRATION := schema/migrations/1-to-4.sql schema/migrations/2-to-4.sql schema/migrations/3-to-4.sql
+MIGRATION := schema/migrations/1-to-5.sql schema/migrations/2-to-5.sql schema/migrations/3-to-5.sql schema/migrations/4-to-5.sql
 $(BUILD)/pqdb_sql.h: schema/qualification.sql $(MIGRATION) | $(BUILD)
 	{ printf 'static const char PQDB_DDL[] =\n'; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' schema/qualification.sql; \
-	  printf ';\nstatic const char PQDB_MIGRATION_1_TO_4[] =\n'; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' schema/migrations/1-to-4.sql; \
-	  printf ';\nstatic const char PQDB_MIGRATION_2_TO_4[] =\n'; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' schema/migrations/2-to-4.sql; \
-	  printf ';\nstatic const char PQDB_MIGRATION_3_TO_4[] =\n'; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' schema/migrations/3-to-4.sql; \
+	  printf ';\nstatic const char PQDB_MIGRATION_1_TO_5[] =\n'; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' schema/migrations/1-to-5.sql; \
+	  printf ';\nstatic const char PQDB_MIGRATION_2_TO_5[] =\n'; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' schema/migrations/2-to-5.sql; \
+	  printf ';\nstatic const char PQDB_MIGRATION_3_TO_5[] =\n'; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' schema/migrations/3-to-5.sql; \
+	  printf ';\nstatic const char PQDB_MIGRATION_4_TO_5[] =\n'; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' schema/migrations/4-to-5.sql; \
 	  printf ';\n'; } > $@.tmp && mv $@.tmp $@
 
 # only pqdb_* is exported: src/pqdb.map names it and hides the rest

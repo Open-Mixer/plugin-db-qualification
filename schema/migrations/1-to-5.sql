@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
--- The qualification store from user_version 1 to 4 (this repository's qualification store spec, sections 3.6 and 3.8): the step
+-- The qualification store from user_version 1 to 5 (this repository's qualification store spec, sections 3.6, 3.8 and 3.10): the step
 -- from 1 to 2, below, 3's two new tables (no_figures, no_figures_file), which the DDL creates empty, and 4's scheme.
 --
 -- user_version 1 is every layer the dated writers wrote: the DDL of v2026112401, and the later dated builds, which
@@ -49,3 +49,8 @@ INSERT OR IGNORE INTO v1_word_check (tbl, col, domain, item) VALUES
 -- 3 to 4 (section 3.8): every file digest of 3 is file/1, the whole file's; the runner then rehashes a record whose
 -- files are installed and are the ones it was measured on (elf-load/1 for an ELF file), and keeps every other file/1
 UPDATE v1_record_file SET scheme = 'file/1';
+
+-- 4 to 5 (section 3.10): memory_run_cell gains mem_limit_bytes and mem_limit_mechanism, NULL in every row of before (a
+-- memoryRun cell of before held no memoryLimit), and the word_check row of the new word column.
+INSERT OR IGNORE INTO v1_word_check (tbl, col, domain, item) VALUES
+  ('memory_run_cell', 'mem_limit_mechanism', 'qualification', 'QUALIFICATION_MEMORY_LIMIT_MECHANISMS');

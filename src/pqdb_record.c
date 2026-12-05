@@ -529,6 +529,7 @@ static void record(buf *b, ctx *c, sqlite3_stmt *r)
             ROWS(b, c, st, "SELECT * FROM memory_run_cell WHERE record_id = ?1 ORDER BY ord", 1, rid, 0) {
                 elem(b); bc(b, '{');
                 LEAVES(b, st, { "rate", "rate", 'I' }, { "quantum", "quantum", 'I' }, { "outcome", "outcome", 'T' });
+                OBJ(b, "memoryLimit", 0, LEAVES(b, st, { "bytes", "mem_limit_bytes", 'I' }, { "mechanism", "mem_limit_mechanism", 'T' }));
                 bc(b, '}');
             }
         });

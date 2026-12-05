@@ -387,7 +387,9 @@ def build_records(path):
     c.execute("INSERT INTO unmeasured VALUES (1, 0, 'memory', 'limit-exceeded', 96000, 256)")
     c.executemany("INSERT INTO feature_required VALUES (1, ?, ?)", [(0, "state"), (1, "params")])
     c.executemany("INSERT INTO not_measured VALUES (1, ?, ?, ?)", [(0, "latency", "hosting.latency.unmeasured")])
-    c.executemany("INSERT INTO memory_run_cell VALUES (1, ?, ?, ?, ?)", [(0, 48000, 256, "probe.ok")])
+    c.executemany("INSERT INTO memory_run_cell (record_id, ord, rate, quantum, outcome, mem_limit_bytes, mem_limit_mechanism) "
+                  "VALUES (1, ?, ?, ?, ?, ?, ?)",
+                  [(0, 48000, 256, "probe.ok", None, None), (1, 96000, 256, "probe.memory-limit", 2 ** 31, "w_memory_run_mem_limit_mechanism")])
     c.executemany("INSERT INTO rejudged_owe VALUES (1, ?, ?, ?)", [(0, "figures-unreadable", "cost")])
     c.commit()
     c.execute("VACUUM")

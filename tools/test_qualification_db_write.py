@@ -331,6 +331,59 @@ class LatencyAndRules(Layer):
         self.assertIn("files[0].scheme", str(cm.exception))
 
 
+class MemoryRunLimit(Layer):
+    """memoryRun.cells[].memoryLimit (spec section 3.3, issue #133): a memory-only cell that ended at the memory bound
+    carries the bound as a grid cell does, {bytes, mechanism}; it is stored in memory_run_cell.mem_limit_bytes and
+    .mem_limit_mechanism (NULL when absent) and read back as written, and its mechanism is a word of
+    QUALIFICATION_MEMORY_LIMIT_MECHANISMS."""
+
+    def with_run(self, limit):
+        def fn(r):
+            cells = [{"rate": 48000, "quantum": 256, "outcome": "probe.ok"},
+                     {"rate": 96000, "quantum": 256, "outcome": "probe.memory-limit"}]
+            if limit is not None:
+                cells[1]["memoryLimit"] = limit
+            r["memoryRun"] = {"tool": {"runner": "plugin-qualify 0.23.6", "child": "clap-qualify"},
+                              "measuredAt": "2026-12-05T06:00:00+00:00", "runId": "20261205T060000Z-0-0", "cells": cells}
+        return fn
+
+    def test_133_a_memory_run_cell_at_the_bound_is_stored_and_read_back(self):
+        rec = self.edited(self.with_run({"bytes": 2 ** 31, "mechanism": "rlimit-data"}))
+        self.put(rec)
+        self.assertEqual(self.rows("SELECT ord, mem_limit_bytes, mem_limit_mechanism FROM memory_run_cell ORDER BY ord"),
+                         [(0, None, None), (1, 2 ** 31, "rlimit-data")])
+        got = self.export()
+        self.assertIsNone(first_difference(without_sentences(rec), got))
+        self.assertEqual(got["memoryRun"]["cells"][1]["memoryLimit"], {"bytes": 2 ** 31, "mechanism": "rlimit-data"})
+        self.assertNotIn("memoryLimit", got["memoryRun"]["cells"][0])
+
+    def test_133_a_mechanism_no_item_holds_is_refused_by_name(self):
+        self.refused("word-unknown", "memoryRun.cells[1].memoryLimit.mechanism",
+                     rec=self.edited(self.with_run({"bytes": 1, "mechanism": "no-such-mechanism"})))
+
+
+class ReasonParamMechanism(Layer):
+    """A reason's memoryLimitMechanism param (plugin-qualify's probe-judge.ts, on the cost reason of a cell that ended
+    at the memory bound; plugin-hostd#423): its word is a word of QUALIFICATION_MEMORY_LIMIT_MECHANISMS, which the
+    param word columns read beside the param words and the unmeasured reasons (spec section 3.4)."""
+
+    def with_params(self, mechanism):
+        def fn(r):
+            r["cost"][0]["reasons"].append({"dimension": "memory", "rating": "unknown", "code": "probe.memory-limit",
+                                            "params": {"rate": 48000, "quantum": 256, "memoryLimitBytes": 2 ** 31,
+                                                       "memoryLimitMechanism": mechanism}})
+        return fn
+
+    def test_423_a_memory_limit_mechanism_is_a_param_word(self):
+        rec = self.edited(self.with_params("rlimit-data"))
+        self.put(rec)
+        self.assertEqual(self.rows("SELECT word FROM reason_param WHERE name = 'memoryLimitMechanism'"), [("rlimit-data",)])
+        self.assertIsNone(first_difference(without_sentences(rec), self.export()))
+
+    def test_423_a_word_of_no_item_is_still_refused(self):
+        self.refused("word-unknown", "'no-such-mechanism'", rec=self.edited(self.with_params("no-such-mechanism")))
+
+
 class FieldAudit(Layer):
     """The seven fields today's records carry that the first writer refused (spec section 3.5): plugin.name, the pool step's
     dspLoadOff/On and xrunsOff/On, and history[] with its unknownKeys and blockedBy; provenance stays refused."""
@@ -782,8 +835,8 @@ class Migration(unittest.TestCase):
         self.assertEqual(after.pop("cell_voice_point"), 0)
         self.assertEqual(after.pop("no_figures"), 0)        # 3's tables, created empty
         self.assertEqual(after.pop("no_figures_file"), 0)
-        # the four items 2 reads that 1 did not, and the three of 3's no_figures word columns
-        self.assertEqual(after.pop("word_check"), before.pop("word_check") + 4 + 3)
+        # the four items 2 reads that 1 did not, the three of 3's no_figures word columns and 5's four (memory_run_cell, the three param word columns)
+        self.assertEqual(after.pop("word_check"), before.pop("word_check") + 4 + 3 + 4)
         self.assertEqual(after, before)
         before = self.counts(self.db + ".user_version-1")
         self.assertEqual(self.dump()[0], q.schema_version())
@@ -856,23 +909,23 @@ class Migration(unittest.TestCase):
         self.layer(f"UPDATE reason SET code = '{old}' WHERE code = 'hosting.memory.unmeasured';")
         steps = os.path.join(self.tmp, "migrations")
         os.makedirs(steps)
-        with open(os.path.join(REPO, "schema", "migrations", "1-to-4.sql"), encoding="utf-8") as f:
+        with open(os.path.join(REPO, "schema", "migrations", "1-to-5.sql"), encoding="utf-8") as f:
             script = f.read()
         line = f"UPDATE v1_reason SET code = 'hosting.memory.unmeasured' WHERE code = '{old}';\n"
         mark = "-- the words renamed from 1 to 2, one UPDATE a word: none (see the header)\n"
         self.assertIn(mark, script)
         checker = q.Checker(q.Domains(contract_dir()))
-        with open(os.path.join(steps, "1-to-4.sql"), "w", encoding="utf-8") as f:
+        with open(os.path.join(steps, "1-to-5.sql"), "w", encoding="utf-8") as f:
             f.write(script.replace(mark, mark + line))
-        q.migrate(self.db, 1, 4, checker, migrations=steps)
+        q.migrate(self.db, 1, q.schema_version(), checker, migrations=steps)
         with contextlib.closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM reason WHERE code = ?", (old,)).fetchone(), (0,))
         os.unlink(self.db)
         self.layer(f"UPDATE reason SET code = '{old}' WHERE code = 'hosting.memory.unmeasured';")
-        with open(os.path.join(steps, "1-to-4.sql"), "w", encoding="utf-8") as f:
+        with open(os.path.join(steps, "1-to-5.sql"), "w", encoding="utf-8") as f:
             f.write(script)
         with self.assertRaises(q.Refusal) as cm:
-            q.migrate(self.db, 1, 4, checker, migrations=steps)
+            q.migrate(self.db, 1, q.schema_version(), checker, migrations=steps)
         self.assertEqual(cm.exception.name, "migration-word-unknown")
         self.assertIn(old, str(cm.exception))
 

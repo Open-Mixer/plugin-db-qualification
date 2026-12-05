@@ -408,6 +408,10 @@ def _record():
                 "rate": L("memory_run_cell", "rate", "int"),
                 "quantum": L("memory_run_cell", "quantum", "int"),
                 "outcome": L("memory_run_cell", "outcome"),
+                "memoryLimit": Obj({
+                    "bytes": O("memory_run_cell", "mem_limit_bytes", "int"),
+                    "mechanism": O("memory_run_cell", "mem_limit_mechanism"),
+                }),
             }), always=True),
         }, anchor=(r, "memory_run_measured_at")),
         "rejudged": Obj({
@@ -455,7 +459,7 @@ _RATING = [_q("MEASUREMENT_VERDICT_RATINGS")]
 _DIM = [_q("MEASUREMENT_DIMENSIONS")]
 _PROFILE = [_q("HOST_PROFILES")]
 # a param word is a figure word, or the unmeasured reason of a figure that was not measured (unmeasuredReason)
-_PARAM_WORDS = [_q("REASON_PARAM_WORDS"), _q("MEASUREMENT_UNMEASURED_REASONS")]
+_PARAM_WORDS = [_q("REASON_PARAM_WORDS"), _q("MEASUREMENT_UNMEASURED_REASONS"), _q("MEMORY_LIMIT_MECHANISMS")]
 
 WORDS = {
     ("plugin", "format"): [("plugin-db", "PLUGIN_DB_ADDRESS_FORMATS")],
@@ -522,6 +526,7 @@ WORDS = {
     ("cost_entry", "voices_basis"): [_q("MEASUREMENT_VOICE_BASES")],
     ("cell", "mem_basis"): [_q("MEASUREMENT_VOICE_BASES")],
     ("cell", "mem_limit_mechanism"): [_q("MEMORY_LIMIT_MECHANISMS")],
+    ("memory_run_cell", "mem_limit_mechanism"): [_q("MEMORY_LIMIT_MECHANISMS")],
     ("cell", "note_sweep_dialect"): [_q("NOTE_SWEEP_DIALECTS")],
     ("run_step", "step"): [_q("RUN_STEPS")],
     ("run_step", "result"): [_q("STEP_RESULTS")] + _PROBE_OUT,

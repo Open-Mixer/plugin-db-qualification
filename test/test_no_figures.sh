@@ -5,7 +5,7 @@
 # point 7, decided by the coordinator, the owner to confirm): each of the three endings is stored by the writer and read
 # back by the reader as refused with its reason; one with no reason, or a word that is no reason, is refused by the
 # writer by name and nothing is written; other files are no match; a record with figures put for the plugin takes its
-# place; a layer at user_version 2 is migrated to 4 (the store's version) on open.
+# place; a layer at user_version 2 is migrated to 5 (the store's version) on open.
 # Usage: test_no_figures.sh <test_reader> <contract dir>
 set -u
 reader=$1; cdir=$2
@@ -59,5 +59,5 @@ c=sqlite3.connect(sys.argv[1]); c.execute("DROP TABLE no_figures_file"); c.execu
 c.execute("PRAGMA user_version = 2"); c.commit()' "$(layer "$d")"
 got=$(read_back "$d" "$A")
 v=$(python3 -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("PRAGMA user_version").fetchone()[0])' "$(layer "$d")")
-[ "$got" = "none" ] && [ "$v" = 4 ] && ok "a layer at 2 is migrated to 4 on open" || bad "a layer at 2: '$got', user_version $v"
+[ "$got" = "none" ] && [ "$v" = 5 ] && ok "a layer at 2 is migrated to 5 on open" || bad "a layer at 2: '$got', user_version $v"
 exit $fail

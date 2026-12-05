@@ -5,6 +5,10 @@
 -- (memoryRun.cells[].memoryLimit), as cell holds it for a grid cell. No column of 4 is gone or renamed, and no word moves.
 
 -- 4 to 5 (section 3.10): the two columns are NULL in every row of 4 (a memoryRun cell of 4 held no memoryLimit), and the
--- word_check row of the new word column.
+-- word_check row of the new word column, and the param word columns' row of the memory limit mechanisms (a reason's
+-- memoryLimitMechanism, plugin-hostd#423).
 INSERT OR IGNORE INTO v1_word_check (tbl, col, domain, item) VALUES
-  ('memory_run_cell', 'mem_limit_mechanism', 'qualification', 'QUALIFICATION_MEMORY_LIMIT_MECHANISMS');
+  ('memory_run_cell', 'mem_limit_mechanism', 'qualification', 'QUALIFICATION_MEMORY_LIMIT_MECHANISMS'),
+  ('reason_param', 'word', 'qualification', 'QUALIFICATION_MEMORY_LIMIT_MECHANISMS'),
+  ('adapter_param', 'word', 'qualification', 'QUALIFICATION_MEMORY_LIMIT_MECHANISMS'),
+  ('adapter_cell_param', 'word', 'qualification', 'QUALIFICATION_MEMORY_LIMIT_MECHANISMS');

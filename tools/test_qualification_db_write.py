@@ -362,6 +362,28 @@ class MemoryRunLimit(Layer):
                      rec=self.edited(self.with_run({"bytes": 1, "mechanism": "no-such-mechanism"})))
 
 
+class ReasonParamMechanism(Layer):
+    """A reason's memoryLimitMechanism param (plugin-qualify's probe-judge.ts, on the cost reason of a cell that ended
+    at the memory bound; plugin-hostd#423): its word is a word of QUALIFICATION_MEMORY_LIMIT_MECHANISMS, which the
+    param word columns read beside the param words and the unmeasured reasons (spec section 3.4)."""
+
+    def with_params(self, mechanism):
+        def fn(r):
+            r["cost"][0]["reasons"].append({"dimension": "memory", "rating": "unknown", "code": "probe.memory-limit",
+                                            "params": {"rate": 48000, "quantum": 256, "memoryLimitBytes": 2 ** 31,
+                                                       "memoryLimitMechanism": mechanism}})
+        return fn
+
+    def test_423_a_memory_limit_mechanism_is_a_param_word(self):
+        rec = self.edited(self.with_params("rlimit-data"))
+        self.put(rec)
+        self.assertEqual(self.rows("SELECT word FROM reason_param WHERE name = 'memoryLimitMechanism'"), [("rlimit-data",)])
+        self.assertIsNone(first_difference(without_sentences(rec), self.export()))
+
+    def test_423_a_word_of_no_item_is_still_refused(self):
+        self.refused("word-unknown", "'no-such-mechanism'", rec=self.edited(self.with_params("no-such-mechanism")))
+
+
 class FieldAudit(Layer):
     """The seven fields today's records carry that the first writer refused (spec section 3.5): plugin.name, the pool step's
     dspLoadOff/On and xrunsOff/On, and history[] with its unknownKeys and blockedBy; provenance stays refused."""
@@ -813,8 +835,8 @@ class Migration(unittest.TestCase):
         self.assertEqual(after.pop("cell_voice_point"), 0)
         self.assertEqual(after.pop("no_figures"), 0)        # 3's tables, created empty
         self.assertEqual(after.pop("no_figures_file"), 0)
-        # the four items 2 reads that 1 did not, the three of 3's no_figures word columns and 5's memory_run_cell one
-        self.assertEqual(after.pop("word_check"), before.pop("word_check") + 4 + 3 + 1)
+        # the four items 2 reads that 1 did not, the three of 3's no_figures word columns and 5's four (memory_run_cell, the three param word columns)
+        self.assertEqual(after.pop("word_check"), before.pop("word_check") + 4 + 3 + 4)
         self.assertEqual(after, before)
         before = self.counts(self.db + ".user_version-1")
         self.assertEqual(self.dump()[0], q.schema_version())

@@ -694,7 +694,7 @@ its column's items holds, naming the record file, the JSON path and the word.
 | `not_measured.code`, `unmeasured.code`, `cell.latency_code` | omx-clap | `hosting` | the `HOSTING_*` codes items | added (precondition 5) |
 | `reason.dimension`, `unmeasured.dimension`, `not_measured.dimension` | plugin-hostd | `qualification` | `QUALIFICATION_MEASUREMENT_DIMENSIONS` | exists; the move adds `memory`, `hostAdmission` and `memoryGrowth` (`not_measured.dimension` holds the last) |
 | `reason_param.name`, `adapter_param.name`, `adapter_cell_param.name` | plugin-hostd | `qualification` | `QUALIFICATION_REASON_PARAMS` (`rate`, `quantum`, `blocks`, ...; the adapter params' keys `notes`, `peak`, `quantum`, `rate`, `resp`, `step` are in it too) | added |
-| `reason_param.word`, `adapter_param.word`, `adapter_cell_param.word` | plugin-hostd | `qualification` | `QUALIFICATION_REASON_PARAM_WORDS` (`yes`, `perInstance`, `add`, `remove`: `step` names the mod-host command that did not answer, `add` or `remove`), and `QUALIFICATION_MEASUREMENT_UNMEASURED_REASONS` (the word of `unmeasuredReason`, why a memory figure was not measured) | added; `remove` added for plugin-qualify#169 (section 9, ruling 12); the unmeasured reasons added for plugin-qualify 0.21.3's `hosting.memory.unmeasured` |
+| `reason_param.word`, `adapter_param.word`, `adapter_cell_param.word` | plugin-hostd | `qualification` | `QUALIFICATION_REASON_PARAM_WORDS` (`yes`, `perInstance`, `add`, `remove`: `step` names the mod-host command that did not answer, `add` or `remove`), `QUALIFICATION_MEASUREMENT_UNMEASURED_REASONS` (the word of `unmeasuredReason`, why a memory figure was not measured) and `QUALIFICATION_MEMORY_LIMIT_MECHANISMS` (the word of `memoryLimitMechanism`, the bound a cost reason's cell ended at) | added; `remove` added for plugin-qualify#169 (section 9, ruling 12); the unmeasured reasons added for plugin-qualify 0.21.3's `hosting.memory.unmeasured`; the memory limit mechanisms at user_version 5 (section 3.10, plugin-hostd#423) |
 | `tier.tier` | plugin-hostd | `qualification` | `QUALIFICATION_RECORD_TIERS` (`inProcess`, `isolated`: the keys of `tiers`) | added |
 | `cell.latency_unmeasured_reason`, `cell.mem_unmeasured_reason` | plugin-hostd | `qualification` | `QUALIFICATION_MEASUREMENT_UNMEASURED_REASONS` | exists; it holds every value of both columns today (`voices-unknown`, `probe-error`, `not-attempted`, ...). `QUALIFICATION_RESOURCE_UNMEASURED_REASONS` (`unmeasured-on-class`, `limit-exceeded`) is the resource budget's, and no record holds its words |
 | `cell.voices_basis`, `cost_entry.voices_basis`, `cell.mem_basis` | plugin-hostd | `qualification` | `QUALIFICATION_MEASUREMENT_VOICE_BASES` | exists |
@@ -1089,7 +1089,10 @@ the reader's `pqdb_record_json` write the object back where the columns hold it 
 
 **4 to 5** (`schema/migrations/4-to-5.sql`, and the same lines at the end of 1-to-5, 2-to-5 and 3-to-5): the runner
 adds the two columns, NULL in every row of before (a memoryRun cell of 4 held no memoryLimit, which the writer
-refused); the step adds the `word_check` row of `memory_run_cell.mem_limit_mechanism`. No row changes, no word moves,
+refused); the step adds the `word_check` row of `memory_run_cell.mem_limit_mechanism`, and the row of
+`QUALIFICATION_MEMORY_LIMIT_MECHANISMS` for each param word column (`reason_param.word`, `adapter_param.word`,
+`adapter_cell_param.word`): a cost reason of a cell that ended at the bound names it in `memoryLimitMechanism`
+(plugin-qualify's probe-judge.ts; plugin-hostd#423 declares the param names). No row changes, no word moves,
 and no rehash runs (that is the step of 3 to 4 alone).
 
 ## 4. Merge semantics

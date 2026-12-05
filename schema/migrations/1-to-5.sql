@@ -51,6 +51,10 @@ INSERT OR IGNORE INTO v1_word_check (tbl, col, domain, item) VALUES
 UPDATE v1_record_file SET scheme = 'file/1';
 
 -- 4 to 5 (section 3.10): memory_run_cell gains mem_limit_bytes and mem_limit_mechanism, NULL in every row of before (a
--- memoryRun cell of before held no memoryLimit), and the word_check row of the new word column.
+-- memoryRun cell of before held no memoryLimit), the word_check row of the new word column, and the param word columns' row
+-- of the memory limit mechanisms (a reason's memoryLimitMechanism, plugin-hostd#423).
 INSERT OR IGNORE INTO v1_word_check (tbl, col, domain, item) VALUES
-  ('memory_run_cell', 'mem_limit_mechanism', 'qualification', 'QUALIFICATION_MEMORY_LIMIT_MECHANISMS');
+  ('memory_run_cell', 'mem_limit_mechanism', 'qualification', 'QUALIFICATION_MEMORY_LIMIT_MECHANISMS'),
+  ('reason_param', 'word', 'qualification', 'QUALIFICATION_MEMORY_LIMIT_MECHANISMS'),
+  ('adapter_param', 'word', 'qualification', 'QUALIFICATION_MEMORY_LIMIT_MECHANISMS'),
+  ('adapter_cell_param', 'word', 'qualification', 'QUALIFICATION_MEMORY_LIMIT_MECHANISMS');

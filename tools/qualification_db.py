@@ -459,7 +459,7 @@ _RATING = [_q("MEASUREMENT_VERDICT_RATINGS")]
 _DIM = [_q("MEASUREMENT_DIMENSIONS")]
 _PROFILE = [_q("HOST_PROFILES")]
 # a param word is a figure word, or the unmeasured reason of a figure that was not measured (unmeasuredReason)
-_PARAM_WORDS = [_q("REASON_PARAM_WORDS"), _q("MEASUREMENT_UNMEASURED_REASONS")]
+_PARAM_WORDS = [_q("REASON_PARAM_WORDS"), _q("MEASUREMENT_UNMEASURED_REASONS"), _q("MEMORY_LIMIT_MECHANISMS")]
 
 WORDS = {
     ("plugin", "format"): [("plugin-db", "PLUGIN_DB_ADDRESS_FORMATS")],

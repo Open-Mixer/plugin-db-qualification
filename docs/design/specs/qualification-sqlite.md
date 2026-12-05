@@ -580,6 +580,8 @@ CREATE TABLE memory_run_cell (             -- memoryRun.cells[]
   ord INTEGER NOT NULL,
   rate INTEGER NOT NULL, quantum INTEGER NOT NULL,
   outcome TEXT NOT NULL CHECK (WORD(outcome)),
+  mem_limit_bytes INTEGER,                 -- memoryLimit.bytes, NULL when the cell did not end at the bound
+  mem_limit_mechanism TEXT CHECK (mem_limit_mechanism IS NULL OR WORD(mem_limit_mechanism)),
   PRIMARY KEY (record_id, ord)
 ) STRICT;
 
@@ -696,7 +698,7 @@ its column's items holds, naming the record file, the JSON path and the word.
 | `tier.tier` | plugin-hostd | `qualification` | `QUALIFICATION_RECORD_TIERS` (`inProcess`, `isolated`: the keys of `tiers`) | added |
 | `cell.latency_unmeasured_reason`, `cell.mem_unmeasured_reason` | plugin-hostd | `qualification` | `QUALIFICATION_MEASUREMENT_UNMEASURED_REASONS` | exists; it holds every value of both columns today (`voices-unknown`, `probe-error`, `not-attempted`, ...). `QUALIFICATION_RESOURCE_UNMEASURED_REASONS` (`unmeasured-on-class`, `limit-exceeded`) is the resource budget's, and no record holds its words |
 | `cell.voices_basis`, `cost_entry.voices_basis`, `cell.mem_basis` | plugin-hostd | `qualification` | `QUALIFICATION_MEASUREMENT_VOICE_BASES` | exists |
-| `cell.mem_limit_mechanism` | plugin-hostd | `qualification` | `QUALIFICATION_MEMORY_LIMIT_MECHANISMS` (`rlimit-data`) | added |
+| `cell.mem_limit_mechanism`, `memory_run_cell.mem_limit_mechanism` | plugin-hostd | `qualification` | `QUALIFICATION_MEMORY_LIMIT_MECHANISMS` (`rlimit-data`) | added |
 | `cell.note_sweep_dialect` | plugin-hostd | `qualification` | `QUALIFICATION_NOTE_SWEEP_DIALECTS` (`midi`, `clap`) | added |
 | `run_step.step` | plugin-hostd | `qualification` | `QUALIFICATION_RUN_STEPS` (`scan`, `describe`, `probe`, `rt-safety`, `isolated`, `pool`) | added |
 | `run_step.result` | plugin-hostd | `qualification`, `probe` | `QUALIFICATION_STEP_RESULTS` (`ok`, `safe`, `unsafe`, `refused`, `not-asked`, ...), `PROBE_OUTCOMES` and `QUALIFICATION_MEMORY_BOUND_OUTCOMES` (a step ends `probe.oom` when plugin-qualify's own bound stops it) | added |
@@ -791,6 +793,7 @@ Every leaf of `plugin-qualify.qualification-record/1` as today's records hold it
 | `adapter.cells[].params.<name>` | `adapter_cell_param.name`, `.number` or `.word`; presence: `adapter_cell.params` |
 | `memoryRun.measuredAt`, `.runId`, `.tool.runner`, `.tool.child` | `record.memory_run_measured_at`, `.memory_run_id`, `.memory_run_runner`, `.memory_run_child` |
 | `memoryRun.cells[].rate`, `.quantum`, `.outcome` | `memory_run_cell.*` |
+| `memoryRun.cells[].memoryLimit.bytes`, `.mechanism` | `memory_run_cell.mem_limit_bytes`, `.mem_limit_mechanism` |
 | `rejudged.at`, `.by` | `record.rejudged_at`, `.rejudged_by` |
 | `rejudged.figures.measuredAt`, `.runId`, `.tool.runner`, `.tool.child`, `.tool.interposer` | `record.rejudged_measured_at`, `.rejudged_run_id`, `.rejudged_runner`, `.rejudged_child`, `.rejudged_interposer` |
 | `rejudged.figures.adapter.measuredAt`, `.adapter.versions.<name>` | `record.rejudged_adapter_measured_at`; `record_version` with `rejudged` = 1 |
@@ -843,7 +846,7 @@ lists (section 9, ruling 1).
 
 ### 3.6 `user_version`
 
-`PRAGMA user_version = 4` for this schema (2, 3 and 4 below; 4 is section 3.8), set by the writer as the last statement of a build. The rule:
+`PRAGMA user_version = 5` for this schema (2, 3, 4 and 5 below; 4 is section 3.8, 5 section 3.10), set by the writer as the last statement of a build. The rule:
 
 - There is ONE version, `PQDB_SCHEMA_VERSION` (2). It is written in two places, the header line of
   `schema/qualification.sql` (`user_version 2`), which the writer reads, and `pqdb.h`, which the reader compiles; a
@@ -1006,7 +1009,7 @@ that compares nothing), and the `scheme` of every object of `files` in the comma
 not `file/1` and leaves it out of a `file/1` one, as the writer's export does, so a record of before reads back byte for
 byte and a record whose entry is `elf-load/1` keeps it when `put` stores it in another layer.
 
-**3 to 4** (`schema/migrations/3-to-4.sql` and the runner's rehash, one transaction, section 3.6):
+**3 to 4** (the part of `schema/migrations/3-to-5.sql` headed 3 to 4, and of 1-to-5 and 2-to-5, and the runner's rehash, one transaction, section 3.6; the rehash runs for a layer below 4 only):
 
 1. the SQL step: every row of `record_file` and `no_figures_file` of version 3 is `file/1` (the runner added the
    column, NULL; the step sets it);
@@ -1073,6 +1076,21 @@ each such entry is stored as `scheme` `elf-load/1`, `sha256` the `pinDigest`'s, 
 new digest. The `file/1` digest of such an entry is not stored (the store holds one digest per entry, in its scheme);
 the record file keeps it. The round trip compares the export with the record as the base reads it. The writer's `put`
 takes plugin-qualify's records, which state the scheme themselves, and refuses `pinDigest` as a field no column holds.
+
+### 3.10 The memory bound of a memory-only cell (user_version 5)
+
+A memory-only pass (plugin-qualify's `--memory-only`, `mergeMemoryRun`) writes `memoryRun.cells[]`; a cell whose run
+ended at the memory bound carries the bound as a grid cell does, `memoryLimit {bytes, mechanism}`
+(plugin-db-qualification#133: on the Zynthian Pi on 2026-12-05 the writer refused the first such record,
+`field-unmapped: memoryRun.cells[0].memoryLimit`, and the pass stopped after 217 of about 1490 records).
+`memory_run_cell` holds it as `cell` holds a grid cell's: `mem_limit_bytes` and `mem_limit_mechanism`, NULL when the
+cell did not end at the bound, the mechanism a word of `QUALIFICATION_MEMORY_LIMIT_MECHANISMS`. The writer's export and
+the reader's `pqdb_record_json` write the object back where the columns hold it and leave it out where they are NULL.
+
+**4 to 5** (`schema/migrations/4-to-5.sql`, and the same lines at the end of 1-to-5, 2-to-5 and 3-to-5): the runner
+adds the two columns, NULL in every row of before (a memoryRun cell of 4 held no memoryLimit, which the writer
+refused); the step adds the `word_check` row of `memory_run_cell.mem_limit_mechanism`. No row changes, no word moves,
+and no rehash runs (that is the step of 3 to 4 alone).
 
 ## 4. Merge semantics
 

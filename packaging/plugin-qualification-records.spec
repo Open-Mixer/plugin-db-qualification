@@ -21,7 +21,7 @@
 %global qual_dir %{_datadir}/omx/qualification
 
 Name: plugin-qualification-records
-Version: 0.1.13
+Version: 0.1.14
 Release: 2026112803%{?dist}
 Summary: The qualification layer of plugin-db: records of OpenMixer plugin sets
 License: GPL-3.0-or-later
@@ -188,6 +188,10 @@ done
 %{_mandir}/man1/plugin-qualification-db-write.1*
 
 %changelog
+* Sun Dec 06 2026 Pau Aliagas <linuxnow@gmail.com> - 0.1.14-1
+- release proof: plugin-qualify installed by name; the records only
+  recommend it (#146)
+
 * Sun Dec 06 2026 Pau Aliagas <linuxnow@gmail.com> - 0.1.13-1
 - release: fix forward of the failed v0.1.11 and v0.1.12 tag runs (#141)
 

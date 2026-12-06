@@ -6,6 +6,7 @@
 #include <plugin-qualification-db/pqdb.h>
 #include "pqdb_record.h"
 #include "pqdb_sql.h"   /* PQDB_DDL and the migrations, generated from schema/ by the Makefile */
+#include "pqdb_words.h" /* PQDB_WORD_COLUMNS, generated from schema/word-columns.tsv by the Makefile */
 
 #include <omxcontract/omx_domain.h>
 #include <sqlite3.h>
@@ -15,6 +16,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <fnmatch.h>
 #include <math.h>
 #include <pwd.h>
 #include <stdarg.h>
@@ -32,12 +34,17 @@
 
 /* the statuses: negative, named by pqdb_code(); a callback of pqdb_each returns a positive value of its own */
 enum { S_OK = 0, S_UNREADABLE = -1, S_NOT_A_STORE = -2, S_SCHEMA_MISMATCH = -3, S_SCHEMA_OTHER = -4,
-       S_DOMAIN_TOO_OLD = -5, S_WORD_UNKNOWN = -6, S_HOT_JOURNAL = -7, S_BUSY = -8, S_CONTRACT = -9, S_LAYER = -10 };
+       S_DOMAIN_TOO_OLD = -5, S_WORD_UNKNOWN = -6, S_HOT_JOURNAL = -7, S_BUSY = -8, S_CONTRACT = -9, S_LAYER = -10,
+       /* the writer's refusals (section 6.1), by the names its Python twin gives them */
+       S_NO_FIGURES_REASON = -11, S_FILES_EMPTY = -12, S_FILES_UNORDERED = -13, S_FIELD_TYPE = -14,
+       S_NOT_A_USER_LAYER = -15, S_SCHEMA_REFUSED = -16, S_LAST = S_SCHEMA_REFUSED };
 static const char *const CODES[] = {
     NULL, "qualification-db.unreadable", "qualification-db.not-a-store",
     "qualification-db.schema-mismatch", "qualification-db.schema-other", "qualification-db.domain-too-old",
     "qualification-db.word-unknown", "qualification-db.hot-journal", "qualification-db.busy", NULL,
-    "qualification-db.layer-unknown" };
+    "qualification-db.layer-unknown", "qualification-db.no-figures-reason", "qualification-db.files-empty",
+    "qualification-db.files-unordered", "qualification-db.field-type", "qualification-db.not-a-user-layer",
+    "qualification-db.schema-refused" };
 
 /* what a layer's file (or its -wal) was when the handle opened it, so pqdb_changed can tell it is another */
 typedef struct { int present; dev_t dev; ino_t ino; off_t size; struct timespec mtime; } stamp;
@@ -59,7 +66,7 @@ const char *pqdb_message(const pqdb *db)
 
 const char *pqdb_code(int status)
 {
-    if (status >= 0 || status < S_LAYER)
+    if (status >= 0 || status < S_LAST)
         return NULL;
     return CODES[-status];   /* NULL for S_CONTRACT: the loader's own code is in the error's code */
 }
@@ -1789,4 +1796,528 @@ int pqdb_counts(const pqdb *db, const char *layer, int (*each)(const char *forma
     }
     free(all.p);
     return ret;
+}
+
+/* ==== the writer (section 6.1): a quick check's record with no figures, and the delete of a record ====
+ * The C twin of tools/qualification_db.py's put_no_figures and delete: the same rows in the same order, so a layer
+ * either one writes is the same database (test/test_writer_parity.sh holds them equal). NEVER IN A REAL-TIME PATH. */
+
+#define RECORD_SCHEMA "plugin-qualify.qualification-record/1"
+#define FILE_SCHEME_WHOLE "file/1"
+#define WRITER_DOMAINS_MAX 16
+#define WORD_ROWS_MAX 1024
+
+/* the domains the word columns name, each opened once from the contract directory; the version recorded is its own */
+typedef struct { omx_domain *d[WRITER_DOMAINS_MAX]; char name[WRITER_DOMAINS_MAX][64]; int n; } wdomains;
+typedef struct { const char *tbl, *col, *domain, *item; } word_row;
+
+static void wdomains_close(wdomains *ds)
+{
+    for (int i = 0; i < ds->n; i++)
+        omx_domain_close(ds->d[i]);
+    ds->n = 0;
+}
+
+/* Pre: ds zeroed. Post: every domain PQDB_WORD_COLUMNS names, opened from cdir (NULL: the installed directory), sorted by
+ * name; or a refusal with the loader's own code, ds closed. */
+static int wdomains_open(const char *cdir, wdomains *ds, pqdb_error *err)
+{
+    for (size_t c = 0; c < sizeof PQDB_WORD_COLUMNS / sizeof PQDB_WORD_COLUMNS[0]; c++) {
+        const char *p = PQDB_WORD_COLUMNS[c].items;
+        while (*p) {
+            const char *colon = strchr(p, ':'), *end = strchr(p, ' ');
+            char name[64];
+            int have = 0;
+            if (!end) end = p + strlen(p);
+            if (!colon || colon > end || (size_t)(colon - p) >= sizeof name) {
+                wdomains_close(ds);
+                return fail(err, S_NOT_A_STORE, "word-columns.tsv: %s.%s: %.*s is not <domain>:<ITEM>",
+                            PQDB_WORD_COLUMNS[c].tbl, PQDB_WORD_COLUMNS[c].col, (int)(end - p), p);
+            }
+            snprintf(name, sizeof name, "%.*s", (int)(colon - p), p);
+            for (int i = 0; i < ds->n; i++)
+                have |= strcmp(ds->name[i], name) == 0;
+            if (!have) {
+                omx_domain_error e;
+                int lrc;
+                if (ds->n >= WRITER_DOMAINS_MAX) {
+                    wdomains_close(ds);
+                    return fail(err, S_NOT_A_STORE, "word-columns.tsv names more than %d domains", WRITER_DOMAINS_MAX);
+                }
+                lrc = cdir ? omx_domain_open_at(cdir, name, NULL, &ds->d[ds->n], &e) : omx_domain_open(name, NULL, &ds->d[ds->n], &e);
+                if (lrc != 0) {
+                    wdomains_close(ds);
+                    if (err) { err->code = e.code; snprintf(err->message, sizeof err->message, "%s", e.message); }
+                    return S_CONTRACT;
+                }
+                snprintf(ds->name[ds->n], 64, "%s", name);
+                ds->n++;
+            }
+            p = *end ? end + 1 : end;
+        }
+    }
+    /* by name, as the store_domain rows go in */
+    for (int i = 1; i < ds->n; i++)
+        for (int j = i; j > 0 && strcmp(ds->name[j - 1], ds->name[j]) > 0; j--) {
+            omx_domain *td = ds->d[j]; char tn[64];
+            memcpy(tn, ds->name[j], 64); memcpy(ds->name[j], ds->name[j - 1], 64); memcpy(ds->name[j - 1], tn, 64);
+            ds->d[j] = ds->d[j - 1]; ds->d[j - 1] = td;
+        }
+    return S_OK;
+}
+
+static omx_domain *wdomain_named(const wdomains *ds, const char *name, size_t len)
+{
+    for (int i = 0; i < ds->n; i++)
+        if (strlen(ds->name[i]) == len && strncmp(ds->name[i], name, len) == 0)
+            return ds->d[i];
+    return NULL;
+}
+
+/* Pre: ds open; tbl.col a column of PQDB_WORD_COLUMNS (else the set is empty). Post: set holds the column's items, a
+ * pattern expanded to every item of its domain that matches it; S_CONTRACT (contract.item.absent) when an item, or every
+ * match of a pattern, is not in its domain. */
+static int column_items(const wdomains *ds, const char *tbl, const char *col, item_set *set, pqdb_error *err)
+{
+    set->n = 0;
+    for (size_t c = 0; c < sizeof PQDB_WORD_COLUMNS / sizeof PQDB_WORD_COLUMNS[0]; c++) {
+        const char *p;
+        if (strcmp(PQDB_WORD_COLUMNS[c].tbl, tbl) != 0 || strcmp(PQDB_WORD_COLUMNS[c].col, col) != 0)
+            continue;
+        for (p = PQDB_WORD_COLUMNS[c].items; *p;) {
+            const char *colon = strchr(p, ':'), *end = strchr(p, ' ');
+            omx_domain *d;
+            char item[96];
+            int found = 0;
+            if (!end) end = p + strlen(p);
+            d = wdomain_named(ds, p, (size_t)(colon - p));
+            snprintf(item, sizeof item, "%.*s", (int)(end - colon - 1), colon + 1);
+            for (int k = 0, n = omx_domain_item_count(d); k < n; k++) {
+                const char *name = omx_domain_item_at(d, k);
+                if (strchr(item, '*') ? fnmatch(item, name, 0) != 0 : strcmp(item, name) != 0)
+                    continue;
+                if (set->n >= MAX_ITEMS)
+                    return fail(err, S_NOT_A_STORE, "%s.%s has more than %d items", tbl, col, MAX_ITEMS);
+                set->it[set->n].d = d;
+                snprintf(set->it[set->n].item, sizeof set->it[set->n].item, "%s", name);
+                set->n++;
+                found = 1;
+            }
+            if (!found) {
+                if (err) {
+                    err->code = "contract.item.absent";
+                    snprintf(err->message, sizeof err->message, "the %.*s domain holds no item %s", (int)(colon - p), p, item);
+                }
+                return S_CONTRACT;
+            }
+            p = *end ? end + 1 : end;
+        }
+    }
+    return S_OK;
+}
+
+/* the item names of a column, ", "-joined and sorted, as the Python's Checker.describe says them */
+static void describe(const item_set *set, char *out, size_t size)
+{
+    const char *names[MAX_ITEMS];
+    size_t at = 0;
+    int n = set->n;
+    for (int i = 0; i < n; i++)
+        names[i] = set->it[i].item;
+    for (int i = 1; i < n; i++)
+        for (int j = i; j > 0 && strcmp(names[j - 1], names[j]) > 0; j--) { const char *t = names[j]; names[j] = names[j - 1]; names[j - 1] = t; }
+    out[0] = 0;
+    for (int i = 0; i < n && at < size; i++)
+        at += (size_t)snprintf(out + at, size - at, "%s%s", i ? ", " : "", names[i]);
+}
+
+static int word_row_cmp(const void *a, const void *b)
+{
+    const word_row *x = a, *y = b;
+    int c;
+    if ((c = strcmp(x->tbl, y->tbl)) || (c = strcmp(x->col, y->col)) || (c = strcmp(x->domain, y->domain)))
+        return c;
+    return strcmp(x->item, y->item);
+}
+
+static int write_words_rows(sqlite3 *h, const char *path, const wdomains *ds, word_row *rows, item_set *sets, pqdb_error *err);
+
+/* Pre: h in a write transaction; ds open. Post: store_domain holds each domain at its version and word_check every
+ * (table, column, domain, item) of the word columns, once each, in sorted order (the Python's _words). */
+static int write_words(sqlite3 *h, const char *path, const wdomains *ds, pqdb_error *err)
+{
+    enum { NCOLS = sizeof PQDB_WORD_COLUMNS / sizeof PQDB_WORD_COLUMNS[0] };
+    word_row *rows = calloc(WORD_ROWS_MAX, sizeof *rows);
+    item_set *sets = calloc(NCOLS, sizeof *sets);   /* the rows point into these: freed when the rows are written */
+    int st = write_words_rows(h, path, ds, rows, sets, err);
+    free(rows);
+    free(sets);
+    return st;
+}
+
+static int write_words_rows(sqlite3 *h, const char *path, const wdomains *ds, word_row *rows, item_set *sets, pqdb_error *err)
+{
+    int n = 0, st, k = 0;
+    sqlite3_stmt *ins = NULL;
+    if (!rows || !sets)
+        return fail(err, S_UNREADABLE, "out of memory");
+    for (size_t c = 0; c < sizeof PQDB_WORD_COLUMNS / sizeof PQDB_WORD_COLUMNS[0]; c++) {
+        if ((st = column_items(ds, PQDB_WORD_COLUMNS[c].tbl, PQDB_WORD_COLUMNS[c].col, &sets[c], err)) != S_OK)
+            return st;
+        for (int i = 0; i < sets[c].n; i++) {
+            const char *dname = NULL;
+            for (int j = 0; j < ds->n; j++)
+                if (ds->d[j] == sets[c].it[i].d) dname = ds->name[j];
+            if (n >= WORD_ROWS_MAX)
+                return fail(err, S_NOT_A_STORE, "the word columns hold more than %d items", WORD_ROWS_MAX);
+            rows[n++] = (word_row){ PQDB_WORD_COLUMNS[c].tbl, PQDB_WORD_COLUMNS[c].col, dname, sets[c].it[i].item };
+        }
+    }
+    qsort(rows, (size_t)n, sizeof rows[0], word_row_cmp);
+    if ((st = exec_sql(h, "DELETE FROM word_check; DELETE FROM store_domain;", path, "the word check", err)) != S_OK)
+        return st;
+    if (sqlite3_prepare_v2(h, "INSERT INTO store_domain (domain, version) VALUES (?, ?)", -1, &ins, NULL) != SQLITE_OK)
+        return fail(err, S_SCHEMA_REFUSED, "%s: store_domain: %s", path, sqlite3_errmsg(h));
+    for (int i = 0; i < ds->n; i++) {
+        sqlite3_bind_text(ins, 1, ds->name[i], -1, SQLITE_STATIC);
+        sqlite3_bind_text(ins, 2, omx_domain_version(ds->d[i]), -1, SQLITE_STATIC);
+        if (sqlite3_step(ins) != SQLITE_DONE) { sqlite3_finalize(ins); return fail(err, S_SCHEMA_REFUSED, "%s: store_domain: %s", path, sqlite3_errmsg(h)); }
+        sqlite3_reset(ins);
+    }
+    sqlite3_finalize(ins);
+    if (sqlite3_prepare_v2(h, "INSERT INTO word_check (tbl, col, domain, item) VALUES (?, ?, ?, ?)", -1, &ins, NULL) != SQLITE_OK)
+        return fail(err, S_SCHEMA_REFUSED, "%s: word_check: %s", path, sqlite3_errmsg(h));
+    for (int i = 0; i < n; i++) {
+        if (i && word_row_cmp(&rows[i - 1], &rows[i]) == 0)
+            continue;   /* a set: an item named twice for one column is one row */
+        sqlite3_bind_text(ins, 1, rows[i].tbl, -1, SQLITE_STATIC);
+        sqlite3_bind_text(ins, 2, rows[i].col, -1, SQLITE_STATIC);
+        sqlite3_bind_text(ins, 3, rows[i].domain, -1, SQLITE_STATIC);
+        sqlite3_bind_text(ins, 4, rows[i].item, -1, SQLITE_STATIC);
+        if (sqlite3_step(ins) != SQLITE_DONE) { sqlite3_finalize(ins); return fail(err, S_SCHEMA_REFUSED, "%s: word_check: %s", path, sqlite3_errmsg(h)); }
+        sqlite3_reset(ins);
+        k++;
+    }
+    sqlite3_finalize(ins);
+    return k > 0 ? S_OK : fail(err, S_NOT_A_STORE, "the word columns name no item");
+}
+
+/* Pre: scope a pqdb_scope; place NULL or its fields NULL for the production places. Post: out the layer's file. */
+static int layer_of(pqdb_scope scope, const pqdb_place *place, char *out, size_t size, pqdb_error *err)
+{
+    if (place && place->layer) {
+        if (snprintf(out, size, "%s", place->layer) >= (int)size)
+            return fail(err, S_UNREADABLE, "%s: the path is too long", place->layer);
+        return S_OK;
+    }
+    if (scope == PQDB_SCOPE_SYSTEM) {
+        snprintf(out, size, "%s", SYSTEM_PATH);
+        return S_OK;
+    }
+    if (scope == PQDB_SCOPE_USER) {
+        struct passwd *pw = getpwuid(geteuid());
+        if (!pw || !pw->pw_dir || strlen(pw->pw_dir) + sizeof USER_SUFFIX > size)
+            return fail(err, S_UNREADABLE, "no home directory in the password database for the effective user");
+        snprintf(out, size, "%s" USER_SUFFIX, pw->pw_dir);
+        return S_OK;
+    }
+    return fail(err, S_UNREADABLE, "unknown scope %d", (int)scope);
+}
+
+/* Pre: path an existing file. Post: *out the layer opened read-write with foreign keys on, at PQDB_SCHEMA_VERSION (an
+ * older one migrated first, as the reader does), and a user layer; or a refusal and *out NULL. */
+static int writer_open_layer(const char *path, const char *cdir, sqlite3 **out, pqdb_error *err)
+{
+    sqlite3 *h = NULL;
+    int v = 0, got = 0, st, layer = -1;
+    *out = NULL;
+    for (int pass = 0; pass < 2; pass++) {
+        if (sqlite3_open_v2(path, &h, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
+            st = fail(err, S_NOT_A_STORE, "%s: %s", path, h ? sqlite3_errmsg(h) : "out of memory");
+            sqlite3_close(h);
+            return st;
+        }
+        sqlite3_extended_result_codes(h, 1);
+        sqlite3_busy_timeout(h, BUSY_MS);
+        if (one_int(h, "PRAGMA user_version", &v, &got) != SQLITE_OK) {
+            st = fail(err, S_NOT_A_STORE, "%s: %s", path, sqlite3_errmsg(h));
+            sqlite3_close(h);
+            return st;
+        }
+        if (v == 0) { sqlite3_close(h); return fail(err, S_NOT_A_STORE, "%s: user_version 0: not a qualification store", path); }
+        if (v == PQDB_SCHEMA_VERSION || pass == 1)
+            break;
+        sqlite3_close(h);
+        h = NULL;
+        if (v > PQDB_SCHEMA_VERSION)
+            return fail(err, S_SCHEMA_OTHER, "%s: user_version %d, this writer writes %d", path, v, PQDB_SCHEMA_VERSION);
+        if ((st = migrate_user(path, v, cdir, NULL, err)) != S_OK)
+            return st;
+    }
+    if (v != PQDB_SCHEMA_VERSION) {
+        sqlite3_close(h);
+        return fail(err, S_SCHEMA_OTHER, "%s: user_version %d, this writer writes %d", path, v, PQDB_SCHEMA_VERSION);
+    }
+    if (one_int(h, "SELECT user_layer FROM store_info", &layer, &got) != SQLITE_OK || !got || layer != 1) {
+        sqlite3_close(h);
+        return fail(err, S_NOT_A_USER_LAYER, "%s: store_info does not say a user layer", path);
+    }
+    if ((st = exec_sql(h, "PRAGMA foreign_keys = ON", path, "foreign keys", err)) != S_OK) {
+        sqlite3_close(h);
+        return st;
+    }
+    *out = h;
+    return S_OK;
+}
+
+typedef int (*layer_write_fn)(sqlite3 *h, const char *path, void *ctx, pqdb_error *err);
+
+/* Pre: path the layer's file. Post: write(ctx) ran in ONE transaction on the layer: an existing one opened (and migrated)
+ * then BEGIN IMMEDIATE; a missing one made from the DDL in a temporary file beside it and renamed over the name, so a
+ * reader never sees half a layer. A refusal writes nothing, not even the file. */
+static int layer_write(const char *path, const char *cdir, layer_write_fn write, void *ctx, pqdb_error *err)
+{
+    char dir[4096], tmp[4200], ver[64];
+    sqlite3 *h = NULL;
+    int st, e, made = 0, fd;
+    char *slash;
+    if (exists(path, &e)) {
+        if ((st = writer_open_layer(path, cdir, &h, err)) != S_OK)
+            return st;
+        if ((st = exec_sql(h, "BEGIN IMMEDIATE", path, "begin", err)) == S_OK) {
+            st = write(h, path, ctx, err);
+            if (st == S_OK && (st = exec_sql(h, "COMMIT", path, "commit", err)) != S_OK)
+                st = fail(err, S_SCHEMA_REFUSED, "%s: %s", path, sqlite3_errmsg(h));
+            if (st != S_OK)
+                sqlite3_exec(h, "ROLLBACK", NULL, NULL, NULL);
+        }
+        sqlite3_close(h);
+        return st;
+    }
+    if (e != ENOENT && e != ENOTDIR)
+        return fail(err, S_UNREADABLE, "%s: %s", path, strerror(e));
+    snprintf(dir, sizeof dir, "%s", path);
+    slash = strrchr(dir, '/');
+    if (slash) *slash = 0; else snprintf(dir, sizeof dir, ".");
+    for (char *p = dir + 1; ; p++) {   /* mkdir -p, remembering whether the last one was made (to undo on a refusal) */
+        char c = *p;
+        if (c != '/' && c != 0)
+            continue;
+        *p = 0;
+        if (mkdir(dir, 0755) == 0) made = 1;
+        else if (errno != EEXIST) { st = fail(err, S_UNREADABLE, "%s: %s", dir, strerror(errno)); *p = c; return st; }
+        else made = 0;
+        *p = c;
+        if (!c) break;
+    }
+    if (snprintf(tmp, sizeof tmp, "%s/.qualification-XXXXXX.tmp", dir) >= (int)sizeof tmp)
+        return fail(err, S_UNREADABLE, "%s: the path is too long", dir);
+    if ((fd = mkstemps(tmp, 4)) < 0)
+        return fail(err, S_UNREADABLE, "%s: %s", dir, strerror(errno));
+    close(fd);
+    unlink(tmp);
+    if (sqlite3_open_v2(tmp, &h, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL) != SQLITE_OK) {
+        st = fail(err, S_UNREADABLE, "%s: %s", tmp, h ? sqlite3_errmsg(h) : "out of memory");
+        goto undo;
+    }
+    sqlite3_extended_result_codes(h, 1);
+    snprintf(ver, sizeof ver, "PRAGMA user_version = %d", PQDB_SCHEMA_VERSION);
+    if ((st = exec_sql(h, "PRAGMA page_size = 4096", tmp, "page size", err)) != S_OK ||
+        (st = exec_sql(h, "PRAGMA journal_mode = DELETE", tmp, "journal mode", err)) != S_OK ||
+        (st = exec_sql(h, "PRAGMA foreign_keys = ON", tmp, "foreign keys", err)) != S_OK ||
+        (st = exec_sql(h, PQDB_DDL, tmp, "the DDL", err)) != S_OK ||
+        (st = exec_sql(h, "BEGIN", tmp, "begin", err)) != S_OK ||
+        (st = exec_sql(h, "INSERT INTO store_info (one, user_layer, record_schema, built_from) VALUES (1, 1, '"
+                       RECORD_SCHEMA "', NULL)", tmp, "store_info", err)) != S_OK)
+        goto undo;
+    if ((st = write(h, path, ctx, err)) != S_OK)
+        goto undo;
+    if ((st = exec_sql(h, "COMMIT", tmp, "commit", err)) != S_OK || (st = exec_sql(h, ver, tmp, "user_version", err)) != S_OK)
+        goto undo;
+    sqlite3_close(h);
+    h = NULL;
+    if (rename(tmp, path) != 0) {
+        st = fail(err, S_UNREADABLE, "%s: %s", path, strerror(errno));
+        goto undo;
+    }
+    return S_OK;
+undo:
+    if (h) sqlite3_close(h);
+    unlink(tmp);
+    {
+        char j[4300];
+        snprintf(j, sizeof j, "%s-journal", tmp);
+        unlink(j);
+    }
+    if (made)
+        rmdir(dir);
+    return st;
+}
+
+typedef struct {
+    const wdomains *ds;
+    const char *format, *uri, *host, *reason, *at;
+    int n;
+    const char *const *path, *const *sha256;
+} nf_job;
+
+/* Pre: h in a write transaction. Post: the word check rows, the plugin's earlier no-figures record of the host removed and
+ * this one inserted with its files in order, scheme file/1 (the Python's put_no_figures write()). */
+static int nf_write(sqlite3 *h, const char *path, void *ctx, pqdb_error *err)
+{
+    const nf_job *j = ctx;
+    sqlite3_stmt *st = NULL;
+    sqlite3_int64 nf;
+    int s;
+    if ((s = write_words(h, path, j->ds, err)) != S_OK)
+        return s;
+    if (sqlite3_prepare_v2(h, "DELETE FROM no_figures WHERE format = ? AND uri = ? AND host = ?", -1, &st, NULL) != SQLITE_OK)
+        goto refused;
+    sqlite3_bind_text(st, 1, j->format, -1, SQLITE_STATIC);
+    sqlite3_bind_text(st, 2, j->uri, -1, SQLITE_STATIC);
+    sqlite3_bind_text(st, 3, j->host, -1, SQLITE_STATIC);
+    if (sqlite3_step(st) != SQLITE_DONE)
+        goto refused;
+    sqlite3_finalize(st);
+    if (sqlite3_prepare_v2(h, "INSERT INTO no_figures (format, uri, host, reason, at) VALUES (?, ?, ?, ?, ?)", -1, &st, NULL) != SQLITE_OK)
+        goto refused;
+    sqlite3_bind_text(st, 1, j->format, -1, SQLITE_STATIC);
+    sqlite3_bind_text(st, 2, j->uri, -1, SQLITE_STATIC);
+    sqlite3_bind_text(st, 3, j->host, -1, SQLITE_STATIC);
+    sqlite3_bind_text(st, 4, j->reason, -1, SQLITE_STATIC);
+    sqlite3_bind_text(st, 5, j->at, -1, SQLITE_STATIC);
+    if (sqlite3_step(st) != SQLITE_DONE)
+        goto refused;
+    sqlite3_finalize(st);
+    nf = sqlite3_last_insert_rowid(h);
+    if (sqlite3_prepare_v2(h, "INSERT INTO no_figures_file (nf_id, ord, path, sha256, scheme) VALUES (?, ?, ?, ?, ?)", -1, &st, NULL) != SQLITE_OK)
+        goto refused;
+    for (int i = 0; i < j->n; i++) {
+        sqlite3_bind_int64(st, 1, nf);
+        sqlite3_bind_int(st, 2, i);
+        sqlite3_bind_text(st, 3, j->path[i], -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 4, j->sha256[i], -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 5, FILE_SCHEME_WHOLE, -1, SQLITE_STATIC);
+        if (sqlite3_step(st) != SQLITE_DONE)
+            goto refused;
+        sqlite3_reset(st);
+    }
+    sqlite3_finalize(st);
+    return S_OK;
+refused:
+    s = fail(err, S_SCHEMA_REFUSED, "no_figures: %s", sqlite3_errmsg(h));
+    sqlite3_finalize(st);
+    return s;
+}
+
+/* the word check of one value of a column: S_OK, or `code` naming the column's items */
+static int check_value(const wdomains *ds, const char *tbl, const char *col, const char *word, int code, pqdb_error *err)
+{
+    item_set set;
+    char names[1024];
+    int st = column_items(ds, tbl, col, &set, err);
+    if (st != S_OK)
+        return st;
+    if (word && *word && (in_items(&set, word, NULL) || adapter_code_ok(&set, word)))
+        return S_OK;
+    describe(&set, names, sizeof names);
+    if (code == S_NO_FIGURES_REASON)
+        return fail(err, code, "'%s' is no word of %s", word ? word : "", names);
+    return fail(err, code, "%s.%s: '%s' is no word of %s", tbl, col, word ? word : "", names);
+}
+
+int pqdb_put_no_figures(pqdb_scope scope, const pqdb_place *place, const char *format, const char *uri, const char *host,
+                        const char *reason, const char *at, int n, const char *const *path, const char *const *sha256,
+                        pqdb_error *err)
+{
+    char file[4096];
+    wdomains ds = { .n = 0 };
+    nf_job j = { &ds, format, uri, host, reason, at, n, path, sha256 };
+    int st;
+    if ((st = layer_of(scope, place, file, sizeof file, err)) != S_OK)
+        return st;
+    if ((st = wdomains_open(place ? place->contract_dir : NULL, &ds, err)) != S_OK)
+        return st;
+    if (!reason || !*reason)
+        st = fail(err, S_NO_FIGURES_REASON, "a record with no figures names the reason its check ended with: none was given");
+    else if ((st = check_value(&ds, "no_figures", "reason", reason, S_NO_FIGURES_REASON, err)) != S_OK) {}
+    else if ((st = check_value(&ds, "no_figures", "format", format, S_WORD_UNKNOWN, err)) != S_OK) {}
+    else if ((st = check_value(&ds, "no_figures", "host", host, S_WORD_UNKNOWN, err)) != S_OK) {}
+    else if (n <= 0 || !path || !sha256)
+        st = fail(err, S_FILES_EMPTY, "the files of a record with no figures, in byte order of the path");
+    else if (!uri || !at)
+        st = fail(err, S_FIELD_TYPE, "a record with no figures names its uri and the time its check ended");
+    else {
+        for (int i = 0; i < n && st == S_OK; i++) {
+            if (!path[i] || !sha256[i])
+                st = fail(err, S_FIELD_TYPE, "file %d has no path or no sha256", i);
+            else if (i && strcmp(path[i - 1], path[i]) > 0)
+                st = fail(err, S_FILES_UNORDERED, "the files of a record with no figures, in byte order of the path");
+        }
+        if (st == S_OK)
+            st = layer_write(file, place ? place->contract_dir : NULL, nf_write, &j, err);
+    }
+    wdomains_close(&ds);
+    return st;
+}
+
+typedef struct { const char *sha256, *format, *uri, *offer, *host_class; } del_job;
+
+/* Pre: h in a write transaction. Post: the record of the key gone, and its plugin row when no record of it is left. */
+static int del_write(sqlite3 *h, const char *path, void *ctx, pqdb_error *err)
+{
+    const del_job *j = ctx;
+    sqlite3_stmt *st = NULL;
+    sqlite3_int64 pid = 0;
+    int have = 0, s;
+    (void)path;
+    if (sqlite3_prepare_v2(h, "SELECT plugin_id FROM plugin WHERE sha256 = ? AND format = ? AND uri = ?", -1, &st, NULL) != SQLITE_OK)
+        goto refused;
+    sqlite3_bind_text(st, 1, j->sha256, -1, SQLITE_STATIC);
+    sqlite3_bind_text(st, 2, j->format, -1, SQLITE_STATIC);
+    sqlite3_bind_text(st, 3, j->uri, -1, SQLITE_STATIC);
+    if ((s = sqlite3_step(st)) == SQLITE_ROW) { pid = sqlite3_column_int64(st, 0); have = 1; }
+    else if (s != SQLITE_DONE) goto refused;
+    sqlite3_finalize(st);
+    st = NULL;
+    if (!have)
+        return S_OK;
+    if (sqlite3_prepare_v2(h, "DELETE FROM record WHERE plugin_id = ? AND offer = ? AND host_class = ?", -1, &st, NULL) != SQLITE_OK)
+        goto refused;
+    sqlite3_bind_int64(st, 1, pid);
+    sqlite3_bind_text(st, 2, j->offer, -1, SQLITE_STATIC);
+    sqlite3_bind_text(st, 3, j->host_class, -1, SQLITE_STATIC);
+    if (sqlite3_step(st) != SQLITE_DONE)
+        goto refused;
+    sqlite3_finalize(st);
+    if (sqlite3_prepare_v2(h, "DELETE FROM plugin WHERE plugin_id = ?1 AND NOT EXISTS (SELECT 1 FROM record WHERE plugin_id = ?1)",
+                           -1, &st, NULL) != SQLITE_OK)
+        goto refused;
+    sqlite3_bind_int64(st, 1, pid);
+    if (sqlite3_step(st) != SQLITE_DONE)
+        goto refused;
+    sqlite3_finalize(st);
+    return S_OK;
+refused:
+    s = fail(err, S_SCHEMA_REFUSED, "record: %s", sqlite3_errmsg(h));
+    sqlite3_finalize(st);
+    return s;
+}
+
+int pqdb_delete(pqdb_scope scope, const pqdb_place *place, const char *sha256, const char *format, const char *uri,
+                const char *offer, const char *host_class, pqdb_error *err)
+{
+    char file[4096];
+    del_job j = { sha256, format, uri, offer, host_class };
+    int st, e;
+    size_t len = sha256 ? strlen(sha256) : 0;
+    if (len != 64 || strspn(sha256, "0123456789abcdef") != 64)
+        return fail(err, S_FIELD_TYPE, "--sha256: '%s' is not 64 lower-case hex digits", sha256 ? sha256 : "");
+    if (!format || !uri || !offer || !host_class)
+        return fail(err, S_FIELD_TYPE, "a record's key is its sha256, format, uri, offer and host class: one is missing");
+    if ((st = layer_of(scope, place, file, sizeof file, err)) != S_OK)
+        return st;
+    if (!exists(file, &e))
+        return S_OK;   /* no layer, no record: nothing to delete, and no error */
+    return layer_write(file, place ? place->contract_dir : NULL, del_write, &j, err);
 }

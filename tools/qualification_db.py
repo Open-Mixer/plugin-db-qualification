@@ -27,12 +27,6 @@ if not os.path.exists(SCHEMA_SQL):
 # the migrations, <from>-to-<to>.sql: beside the DDL (plugin-qualification-db-schema's migrations/), in schema/ of a checkout
 MIGRATIONS = os.path.join(os.path.dirname(SCHEMA_SQL), "migrations")
 RECORD_SCHEMA = "plugin-qualify.qualification-record/1"
-DOMAINS = ("qualification", "machine", "probe", "plugin-db", "hosting")
-# every one is a domain document: <contractdir>/<domain>/<domain>.json, at its info.version. `hosting` is omx-clap's domain
-# (omx-clap-core's contract.d/hosting, shipped by omx-clap-contract since 0.35.0): its items HOSTING_<group>_CODES hold the
-# hosting.* words as each one's const, as every other domain does. The contract package omx-clap (<contractdir>/omx-clap/,
-# its data/hosting.json of items of kind codes, which held them before) is no source of words, and nothing falls back to it.
-DOCUMENT_DOMAINS = DOMAINS
 
 
 class Refusal(Exception):
@@ -448,92 +442,46 @@ RECORD = _record()
 # ---------------------------------------------------------------------------------------------------------------------
 # Words: the owner items of each word column (section 3.4). The item names are the table's; the words are the domains'.
 # ---------------------------------------------------------------------------------------------------------------------
-def _q(name):
-    return ("qualification", "QUALIFICATION_" + name)
+_ADAPTER_PARTS = [("qualification", "QUALIFICATION_ADAPTER_HOSTS"), ("qualification", "QUALIFICATION_ADAPTER_CODE_KINDS"),
+                  ("probe", "PROBE_SIGNALS")]
+# the word columns: schema/word-columns.tsv, beside the DDL (plugin-qualification-db-schema's file when installed), the
+# one declaration the C writer compiles in too
+WORD_COLUMNS = os.path.join(os.path.dirname(SCHEMA_SQL), "word-columns.tsv")
 
 
-_ADAPTER_PARTS = [_q("ADAPTER_HOSTS"), _q("ADAPTER_CODE_KINDS"), ("probe", "PROBE_SIGNALS")]
-_HOSTING = ("hosting", "HOSTING_*CODES")  # every item of the hosting domain named HOSTING_<group>_CODES
-_PROBE_OUT = [("probe", "PROBE_OUTCOMES"), _q("MEMORY_BOUND_OUTCOMES")]
-_RATING = [_q("MEASUREMENT_VERDICT_RATINGS")]
-_DIM = [_q("MEASUREMENT_DIMENSIONS")]
-_PROFILE = [_q("HOST_PROFILES")]
-# a param word is a figure word, or the unmeasured reason of a figure that was not measured (unmeasuredReason)
-_PARAM_WORDS = [_q("REASON_PARAM_WORDS"), _q("MEASUREMENT_UNMEASURED_REASONS"), _q("MEMORY_LIMIT_MECHANISMS")]
+def load_word_columns(path=None):
+    """{(table, column): [(domain, item)]} of the word columns' declaration, in its order (section 3.4)."""
+    path = path or WORD_COLUMNS
+    out = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for n, line in enumerate(f, 1):
+                line = line.rstrip("\n")
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split("\t")
+                if len(parts) != 3 or (parts[0], parts[1]) in out or not parts[2]:
+                    raise Refusal("schema-unreadable", f"{path}:{n}: not <table> TAB <column> TAB <domain>:<ITEM> ..., once each")
+                items = []
+                for ref in parts[2].split(" "):
+                    dom, colon, item = ref.partition(":")
+                    if not colon or not dom or not item:
+                        raise Refusal("schema-unreadable", f"{path}:{n}: {ref!r} is not <domain>:<ITEM>")
+                    items.append((dom, item))
+                out[(parts[0], parts[1])] = items
+    except OSError as e:
+        raise Refusal("schema-unreadable", f"{path}: {e}") from e
+    return out
 
-WORDS = {
-    ("plugin", "format"): [("plugin-db", "PLUGIN_DB_ADDRESS_FORMATS")],
-    ("record_set", "host_class"): [_q("HOST_CLASSES")],
-    ("record", "host_class"): [_q("HOST_CLASSES")],
-    ("record_set", "tier"): [_q("SET_TIERS")],
-    ("record_set", "host_profile"): _PROFILE,
-    ("verdict", "host"): _PROFILE,
-    ("no_figures", "format"): [("plugin-db", "PLUGIN_DB_ADDRESS_FORMATS")],
-    ("no_figures", "host"): _PROFILE,
-    ("no_figures", "reason"): [_q("NO_FIGURES_REASONS")],
-    ("cost_entry", "host"): _PROFILE,
-    ("tier", "host"): _PROFILE,
-    ("record", "adapter_host"): [_q("ADAPTER_HOSTS")],
-    ("history_verdict", "host"): _PROFILE,
-    ("history_verdict", "measured"): [_q("PIN_VERDICTS")],
-    ("history_verdict", "adjusted"): [_q("PIN_VERDICTS")],
-    ("history_verdict", "move"): [_q("HISTORY_MOVES")],
-    ("history_verdict", "reason"): [_q("HISTORY_REASONS")],
-    ("set_setting", "key"): [_q("SYNC_SETTINGS")],
-    ("record", "offer"): [_q("OFFERS")],
-    ("record", "pkg_format"): [_q("PACKAGE_FORMATS")],
-    ("record", "pkg_distro"): [_q("PACKAGE_DISTROS")],
-    ("record", "pkg_arch"): [_q("PACKAGE_ARCHES")],
-    ("record", "mc_arch"): [("machine", "MACHINE_ARCHES")],
-    ("record", "mc_core_band"): [("machine", "MACHINE_CORE_BANDS")],
-    ("record", "mc_clock_band"): [("machine", "MACHINE_CLOCK_BANDS")],
-    ("record", "mc_family"): [("machine", "MACHINE_FAMILIES")],
-    ("record", "probe_reason"): [("probe", "PROBE_REASONS")],
-    ("record", "probe_outcome"): _PROBE_OUT,
-    ("cell", "outcome"): _PROBE_OUT,
-    ("probe_end", "outcome"): _PROBE_OUT,
-    ("memory_run_cell", "outcome"): _PROBE_OUT,
-    ("probe_end", "step"): [("probe", "PROBE_STEPS")],
-    ("probe_end", "signal"): [("probe", "PROBE_SIGNALS")],
-    ("record", "adapter_code"): _ADAPTER_PARTS,
-    ("adapter_cell", "code"): _ADAPTER_PARTS,
-    ("verdict", "rating"): _RATING,
-    ("tier", "rating"): _RATING,
-    ("reason", "rating"): _RATING,
-    ("verdict", "hosting"): [_q("VERDICT_HOSTINGS")],
-    ("tier_offered", "tier"): [_q("VERDICT_HOSTINGS")],
-    ("verdict", "arm"): [_q("VERDICT_ARMS")],
-    ("verdict", "deciding"): [_HOSTING] + _PROBE_OUT + _ADAPTER_PARTS,
-    ("tier", "deciding"): [_HOSTING] + _PROBE_OUT + _ADAPTER_PARTS,
-    ("reason", "code"): [_HOSTING] + _PROBE_OUT + _ADAPTER_PARTS,
-    ("history_blocked", "code"): [_q("HISTORY_BLOCKERS"), _HOSTING] + _PROBE_OUT + _ADAPTER_PARTS,
-    ("not_measured", "code"): [_HOSTING],
-    ("unmeasured", "code"): [_HOSTING],
-    ("cell", "latency_code"): [_HOSTING],
-    ("reason", "dimension"): _DIM,
-    ("unmeasured", "dimension"): _DIM,
-    ("not_measured", "dimension"): _DIM,
-    ("reason_param", "name"): [_q("REASON_PARAMS")],
-    ("adapter_param", "name"): [_q("REASON_PARAMS")],
-    ("adapter_cell_param", "name"): [_q("REASON_PARAMS")],
-    ("reason_param", "word"): _PARAM_WORDS,
-    ("adapter_param", "word"): _PARAM_WORDS,
-    ("adapter_cell_param", "word"): _PARAM_WORDS,
-    ("tier", "tier"): [_q("RECORD_TIERS")],
-    ("cell", "latency_unmeasured_reason"): [_q("MEASUREMENT_UNMEASURED_REASONS")],
-    ("cell", "mem_unmeasured_reason"): [_q("MEASUREMENT_UNMEASURED_REASONS")],
-    ("cell", "voices_basis"): [_q("MEASUREMENT_VOICE_BASES")],
-    ("cost_entry", "voices_basis"): [_q("MEASUREMENT_VOICE_BASES")],
-    ("cell", "mem_basis"): [_q("MEASUREMENT_VOICE_BASES")],
-    ("cell", "mem_limit_mechanism"): [_q("MEMORY_LIMIT_MECHANISMS")],
-    ("memory_run_cell", "mem_limit_mechanism"): [_q("MEMORY_LIMIT_MECHANISMS")],
-    ("cell", "note_sweep_dialect"): [_q("NOTE_SWEEP_DIALECTS")],
-    ("run_step", "step"): [_q("RUN_STEPS")],
-    ("run_step", "result"): [_q("STEP_RESULTS")] + _PROBE_OUT,
-    ("run_step", "code"): [_q("STEP_CODES")],
-    ("rejudged_owe", "code"): [_q("REJUDGE_OWES")],
-    ("rejudged_owe", "measurement"): [_q("REJUDGE_MEASUREMENTS")],
-}
+
+WORDS = load_word_columns()
+# the domains the words come from: every one the word columns name, each a domain document
+# (<contractdir>/<domain>/<domain>.json, at its info.version). `hosting` is omx-clap's domain (omx-clap-core's
+# contract.d/hosting, shipped by omx-clap-contract since 0.35.0): its items HOSTING_<group>_CODES hold the hosting.* words
+# as each one's const, as every other domain does. The contract package omx-clap (<contractdir>/omx-clap/, its
+# data/hosting.json of items of kind codes, which held them before) is no source of words, and nothing falls back to it.
+DOMAINS = tuple(dict.fromkeys(d for items in WORDS.values() for d, _ in items))
+DOCUMENT_DOMAINS = DOMAINS
 _ADAPTER_COLUMNS = {(t, c) for (t, c), items in WORDS.items() if _ADAPTER_PARTS[0] in items and _ADAPTER_PARTS[1] in items}
 
 

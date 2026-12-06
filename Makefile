@@ -52,8 +52,15 @@ $(BUILD)/pqdb_sql.h: schema/qualification.sql $(MIGRATION) | $(BUILD)
 	  printf ';\nstatic const char PQDB_MIGRATION_4_TO_5[] =\n'; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' schema/migrations/4-to-5.sql; \
 	  printf ';\n'; } > $@.tmp && mv $@.tmp $@
 
+# the word columns (schema/word-columns.tsv, section 3.4) as a C table: the one declaration the Python writer reads too
+$(BUILD)/pqdb_words.h: schema/word-columns.tsv | $(BUILD)
+	{ printf 'static const struct { const char *tbl, *col, *items; } PQDB_WORD_COLUMNS[] = {\n'; \
+	  awk -F '\t' '/^#/ || NF == 0 { next } NF != 3 { print "word-columns.tsv:" NR ": not 3 fields" > "/dev/stderr"; exit 1 } \
+	    { printf "    { \"%s\", \"%s\", \"%s\" },\n", $$1, $$2, $$3 }' schema/word-columns.tsv; \
+	  printf '};\n'; } > $@.tmp && mv $@.tmp $@
+
 # only pqdb_* is exported: src/pqdb.map names it and hides the rest
-$(BUILD)/$(SONAME): src/pqdb.c src/pqdb_record.c src/pqdb_record.h src/pqdb.map include/plugin-qualification-db/pqdb.h $(BUILD)/pqdb_sql.h | $(BUILD)
+$(BUILD)/$(SONAME): src/pqdb.c src/pqdb_record.c src/pqdb_record.h src/pqdb.map include/plugin-qualification-db/pqdb.h $(BUILD)/pqdb_sql.h $(BUILD)/pqdb_words.h | $(BUILD)
 	$(CC) $(WARN) $(CFLAGS) $(CPPFLAGS) -fPIC $(INC) -I$(BUILD) $(PIN_CFLAGS) $(SQLITE_CFLAGS) $(DOMAIN_CFLAGS) -shared \
 	  -Wl,-soname,$(SONAME) -Wl,--version-script=src/pqdb.map $(LDFLAGS) src/pqdb.c src/pqdb_record.c -o $@ $(SQLITE_LIBS) $(DOMAIN_LIBS) $(PIN_LIBS)
 	ln -sf $(SONAME) $(BUILD)/libplugin-qualification-db.so
@@ -75,6 +82,7 @@ install: all
 	install -m 0644 man/plugin-qualification-db.1 $(DESTDIR)$(MANDIR)/man1/
 	install -m 0644 include/plugin-qualification-db/pqdb.h $(DESTDIR)$(INCLUDEDIR)/plugin-qualification-db/
 	install -m 0644 schema/qualification.sql $(DESTDIR)$(DATADIR)/plugin-qualification-db/
+	install -m 0644 schema/word-columns.tsv $(DESTDIR)$(DATADIR)/plugin-qualification-db/
 	install -d $(DESTDIR)$(DATADIR)/plugin-qualification-db/migrations
 	install -m 0644 $(MIGRATION) $(DESTDIR)$(DATADIR)/plugin-qualification-db/migrations/
 	install -m 0644 tools/qualification_db.py $(DESTDIR)$(DATADIR)/plugin-qualification-db/

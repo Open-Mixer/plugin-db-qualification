@@ -178,6 +178,7 @@ done
 %license LICENSE
 %dir %{_datadir}/plugin-qualification-db
 %{_datadir}/plugin-qualification-db/qualification.sql
+%{_datadir}/plugin-qualification-db/word-columns.tsv
 %{_datadir}/plugin-qualification-db/migrations/
 
 %files -n plugin-qualification-db-write

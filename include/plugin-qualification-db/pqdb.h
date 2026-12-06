@@ -150,6 +150,37 @@ int  pqdb_no_figures_of(const pqdb *db, const char *format, const char *uri, con
    that keeps a handle asks it, cheaply, whether to open the store again. */
 int  pqdb_changed(const pqdb *db);
 
+/* ---- the writer (section 6.1): NEVER IN A REAL-TIME PATH ----
+   The C twin of plugin-qualification-db-write (the qualification recut, wave W1): a layer either one writes holds the
+   same rows. Each call is ONE transaction on the scope's layer (a missing layer is made from the DDL beside its place and
+   renamed in whole; an older one is migrated first, as the reader does); a refusal writes nothing, not even the file. */
+
+/* TEST AND COMMAND ONLY: the layer's file and the contract directory, in place of the scope's and the installed one;
+   NULL (or a NULL field) is the production place. Production callers pass NULL. */
+typedef struct { const char *layer, *contract_dir; } pqdb_place;
+
+/* A quick check that ran and ended with no figures (section 6.0): the plugin (format, the CLAP id or the LV2 URI), the
+   host profile, the reason (a word of QUALIFICATION_NO_FIGURES_REASONS), the time it ended (`at`, ISO 8601 UTC) and the
+   `n` files it was about, `path[i]` and `sha256[i]` (file/1) in byte order of the path. It replaces the plugin's earlier
+   one of that host.
+   Pre: the words are the installed domains'; n >= 1; the paths in byte order.
+   Post: 0 and the record in the layer; or a refusal, nothing written: qualification-db.no-figures-reason (no reason, or
+   no word of the reasons), qualification-db.word-unknown (format, host), qualification-db.files-empty,
+   qualification-db.files-unordered, qualification-db.field-type, qualification-db.schema-refused (the DDL refused a
+   value), qualification-db.not-a-store, qualification-db.not-a-user-layer, qualification-db.schema-other, or the
+   contract loader's own code (err->code). Added at 0.1.15; the soname is kept. */
+int  pqdb_put_no_figures(pqdb_scope scope, const pqdb_place *place, const char *format, const char *uri, const char *host,
+                         const char *reason, const char *at, int n, const char *const *path, const char *const *sha256,
+                         pqdb_error *err);
+
+/* The layer's record of a shadow key (sha256, format, uri, offer, host class), and its plugin row when no record of it
+   is left. A key the layer does not hold, and a layer that is not there, are no error and change nothing; the base is
+   never touched.
+   Pre: sha256 64 lower-case hex digits. Post: 0; or a refusal (qualification-db.field-type, and the open's), nothing
+   changed. Added at 0.1.15; the soname is kept. */
+int  pqdb_delete(pqdb_scope scope, const pqdb_place *place, const char *sha256, const char *format, const char *uri,
+                 const char *offer, const char *host_class, pqdb_error *err);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1183,13 +1183,25 @@ static int has_sha(const rows *o, const char *c)
     for (int i = 0; i < o->n; i++) if (o->r[i].sha[0] == c[0]) return 1;
     return 0;
 }
-static int trace_has(const char *file, const char *needle)
+/* the first traced line holding `needle`, or NULL: a refused path is named, never only counted */
+static const char *trace_hit(const char *file, const char *needle)
 {
+    static char line[1024];
     size_t n;
-    char *b = slurp(file, &n);
-    int r = b && strstr(b, needle) != NULL;
+    char *b = slurp(file, &n), *at = b ? strstr(b, needle) : NULL;
+    const char *r = NULL;
+    if (at) {
+        char *s = at, *e = strchr(at, '\n');
+        while (s > b && s[-1] != '\n') s--;
+        snprintf(line, sizeof line, "%.*s", (int)(e ? e - s : (long)strlen(s)), s);
+        r = line;
+    }
     free(b);
     return r;
+}
+static int trace_has(const char *file, const char *needle)
+{
+    return trace_hit(file, needle) != NULL;
 }
 static void setup_root(const char *root, const char *compiled)
 {
@@ -1253,15 +1265,15 @@ static void t15_scopes(void)
     CHECK(!has_sha(&o, "1"), "the system layer was read by the user scope");
     CHECK(has_sha(&o, "a"), "the base is not read");
     pqdb_close(db);
-    CHECK(!trace_has(trace, "/var/lib/omx/qualification"), "the user scope touched the system layer");
+    CHECK(!trace_has(trace, "/var/lib/omx/qualification"), "the user scope touched the system layer: %s", trace_hit(trace, "/var/lib/omx/qualification"));
     CHECK(trace_has(trace, "/.local/share/omx/qualification/qualification.sqlite"), "the home layer was not opened");
     unlink(trace);
     CHECK(pqdb_open(PQDB_SCOPE_SYSTEM, &db, &e) == 0, "%s: %s", e.code, e.message);
     CHECK(walk(db, &q, &o) == 0, "walk");
     CHECK(has_sha(&o, "1") && !has_sha(&o, "2") && !has_sha(&o, "3") && has_sha(&o, "a"), "system scope results");
     pqdb_close(db);
-    CHECK(!trace_has(trace, "/.local/share"), "the system scope touched the home");
-    CHECK(!trace_has(trace, "/xdg/"), "the system scope touched XDG_DATA_HOME");
+    CHECK(!trace_has(trace, "/.local/share"), "the system scope touched the home: %s", trace_hit(trace, "/.local/share"));
+    CHECK(!trace_has(trace, "/xdg/"), "the system scope touched XDG_DATA_HOME: %s", trace_hit(trace, "/xdg/"));
 }
 
 /* a user layer at user_version 1 (the dated writer's DDL, make-fixtures.py at_version_1) is migrated on open (spec

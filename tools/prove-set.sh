@@ -9,7 +9,9 @@
 # (deb) and a Fedora 45 x86_64 container (rpm), with plugin-qualify from the channel; every set of the machine's host class (the class packaging/arch-classes gives its architecture) is proven, whatever the
 # image it was measured on is called; a set of another class is named and reported as not proven.
 #
-#   tools/prove-set.sh install deb|rpm <pkg dir> <arch>    the one package of <arch> from the build artifact
+#   tools/prove-set.sh install deb|rpm <pkg dir> <arch>    the one package of <arch> from the build artifact, and
+#                                                          plugin-qualify from the channel by name: the package only
+#                                                          recommends it, and the proof installs no weak dependency
 #   tools/prove-set.sh set deb|rpm <class> <set> <rate/quantum or -> <winner>
 #
 # <winner> is the set the store's claim rule gives that cell: of the class's sets that hold it, the one settled on by
@@ -57,11 +59,11 @@ case $step in
         case $kind in
             deb)
                 chmod -R a+rX "$pkgs"
-                apt-get install -y --no-install-recommends "./$pkgs/trixie/${pkg}_"*"_$arch.deb" lv2vocoder
+                apt-get install -y --no-install-recommends "./$pkgs/trixie/${pkg}_"*"_$arch.deb" lv2vocoder plugin-qualify
                 have=$(dpkg-query -W -f '${Version}' plugin-qualify)
                 ;;
             rpm)
-                dnf install -y --setopt=install_weak_deps=False "./$pkgs/$pkg-"[0-9]*".$arch.rpm"
+                dnf install -y --setopt=install_weak_deps=False "./$pkgs/$pkg-"[0-9]*".$arch.rpm" plugin-qualify
                 have=$(rpm -q --qf '%{VERSION}' plugin-qualify)
                 ;;
         esac

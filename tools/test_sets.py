@@ -630,7 +630,7 @@ class Prove(Tree):
         self.assertEqual(rc, 0, out + log)
         self.assertIn("2 of 2 sets proven, 0 not proven (measured on another host class)", out)
         self.assertEqual(self.steps(log), [
-            f"dnf install -y --setopt=install_weak_deps=False ./pkgs/{PKG}-[0-9]*.x86_64.rpm",
+            f"dnf install -y --setopt=install_weak_deps=False ./pkgs/{PKG}-[0-9]*.x86_64.rpm plugin-qualify",
             "dnf install -y --setopt=install_weak_deps=False omx-plugins-clap omx-plugins-lv2",
             "plugin-qualify-sync --system", "host_class x86-64", "grid 48000/512",
             "dnf remove -y omx-plugins-clap omx-plugins-lv2",
@@ -807,7 +807,7 @@ class Prove(Tree):
         self.assertEqual(rc, 0, out + log)
         self.assertIn("1 of 1 sets proven, 0 not proven (measured on another host class)", out)
         self.assertEqual(self.steps(log), [
-            f"apt-get install -y --no-install-recommends ./pkgs/trixie/{PKG}_*_arm64.deb lv2vocoder",
+            f"apt-get install -y --no-install-recommends ./pkgs/trixie/{PKG}_*_arm64.deb lv2vocoder plugin-qualify",
             "plugin-qualify-sync --system", "host_class rpi5",
             f"apt-get remove -y {PKG}"])
         hconf = os.path.join(self.tmp.name, "root", "etc", "omx", "plugin-hostd.conf")

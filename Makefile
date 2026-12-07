@@ -120,6 +120,7 @@ check: $(BUILD)/test_reader $(BUILD)/plugin-qualification-db $(BUILD)/shim.so $(
 	sh test/test_scheme_round_trip.sh $(BUILD)/plugin-qualification-db $(CONTRACTDIR)
 	sh test/test_rehash.sh $(BUILD)/test_reader $(CONTRACTDIR) $(BUILD)/pin_digest
 	sh test/test_record_map.sh
+	sh test/test_writer_parity.sh $(abspath $(BUILD)/$(SONAME)) $(abspath $(BUILD)/plugin-qualification-db) $(CONTRACTDIR)
 	PDQ_PIN_DIGEST=$(abspath $(BUILD)/pin_digest) python3 tools/test-elf-load-records.py
 	sh test/test_nm.sh $(BUILD)/$(SONAME)
 	sh test/test_cxx.sh $(BUILD)

@@ -27,7 +27,7 @@ concurrency:
 jobs:
   trigger-gate:
     name: only this workflow runs on a pull request
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.OMX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -37,7 +37,7 @@ jobs:
 
   # no Fedora release written into a job: the cells come from check-matrix (rule 11-10, ruling D25)
   fedora-cells:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.OMX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -46,7 +46,7 @@ jobs:
       - uses: Open-Mixer/.github/.github/actions/fedora-cells@openmixer-v1
 
   records:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.OMX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     # the words of a provenance are the qualification domain's, plugin-hostd's: read from its main (the records job
     # installs no package), where check-records.py looks first, OMX_CONTRACT_PATH
@@ -86,7 +86,7 @@ jobs:
   # The Fedora cells the reader builds in: check-matrix's answer, Fedora 45 on x86_64 (rule 11-10, Fedora 45 only).
   cells:
     name: the cells the reader builds in
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.OMX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       rpm: ${{ steps.cells.outputs.rpm }}
@@ -217,7 +217,7 @@ jobs:
 
   deps-render:
     name: the packaging states floors only
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.OMX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4

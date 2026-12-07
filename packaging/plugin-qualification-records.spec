@@ -31,10 +31,11 @@ ExclusiveArch: x86_64 aarch64
 
 # tools/sets.py in %%install and the record check in %%check
 BuildRequires: python3
-# the reader (the Makefile): sqlite 3.37.0 is the first with STRICT tables; libomx-domain is the contract loader
+# the reader (the Makefile): sqlite 3.37.0 is the first with STRICT tables; libomx-domain is the contract loader, 0.26.0
+# the first whose handle answers its version and its items (omx_domain_version, omx_domain_item_at: the writer's word check)
 BuildRequires: gcc make pkgconfig binutils
 BuildRequires: sqlite-devel >= 3.37.0
-BuildRequires: libomx-domain-devel
+BuildRequires: libomx-domain-devel >= 0.26.0
 # <plugin-db/pin.h>: the rehash of a user layer from 3 to 4 (spec section 3.8)
 BuildRequires: plugin-db-devel
 BuildRequires: pkgconfig(libcrypto)
@@ -71,6 +72,8 @@ and finds the CLAP plugins of /usr/lib64/clap once it says
 %package -n libplugin-qualification-db
 Summary: Reader of the OpenMixer qualification store
 Requires: sqlite-libs >= 3.37.0
+# the writer calls omx_domain_version and omx_domain_item_at, first in 0.26.0; the soname alone does not say it
+Requires: libomx-domain%{?_isa} >= 0.26.0
 
 %description -n libplugin-qualification-db
 The C library that reads the qualification store: the base database of
@@ -83,6 +86,7 @@ Summary: Reader of the OpenMixer qualification store, development files
 Requires: libplugin-qualification-db%{?_isa} = %{version}-%{release}
 Requires: plugin-qualification-db-schema = %{version}-%{release}
 Requires: sqlite-devel >= 3.37.0
+Requires: libomx-domain-devel >= 0.26.0
 
 %description -n libplugin-qualification-db-devel
 The header, the shared library link and plugin-qualification-db.pc, whose
@@ -178,6 +182,7 @@ done
 %license LICENSE
 %dir %{_datadir}/plugin-qualification-db
 %{_datadir}/plugin-qualification-db/qualification.sql
+%{_datadir}/plugin-qualification-db/word-columns.tsv
 %{_datadir}/plugin-qualification-db/migrations/
 
 %files -n plugin-qualification-db-write

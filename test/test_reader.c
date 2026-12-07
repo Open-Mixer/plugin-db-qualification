@@ -56,6 +56,9 @@ static const char *sha_of(char c)
 }
 #define SHA(c) sha_of(c)
 
+/* Pre: path names a regular file or nothing. Post: the file's bytes and *len their count, NUL-terminated (trace_hit
+ * runs strstr over them: an unterminated buffer read past its end and crashed the scopes arm); NULL and *len 0 when
+ * the file cannot be opened. */
 static char *slurp(const char *path, size_t *len)
 {
     FILE *f = fopen(path, "rb");
@@ -64,7 +67,9 @@ static char *slurp(const char *path, size_t *len)
     if (!f) { *len = 0; return NULL; }
     fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
     b = malloc((size_t)n + 1);
+    if (!b) { fclose(f); *len = 0; return NULL; }
     *len = fread(b, 1, (size_t)n, f);
+    b[*len] = '\0';
     fclose(f);
     return b;
 }

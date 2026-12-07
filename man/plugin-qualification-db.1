@@ -2,7 +2,7 @@
 .\" Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
 .TH PLUGIN-QUALIFICATION-DB 1 2026-11-19 plugin-db-qualification "User Commands"
 .SH NAME
-plugin-qualification-db \- query the OpenMixer qualification store
+plugin-qualification-db \- query and write the OpenMixer qualification store
 .SH SYNOPSIS
 .B plugin-qualification-db query
 .RB [ \-\-sha256
@@ -47,6 +47,50 @@ plugin-qualification-db \- query the OpenMixer qualification store
 .br
 .B plugin-qualification-db check
 .RI [ common\ options ]
+.br
+.B plugin-qualification-db put \-\-scope
+.IR user | system
+.B \-\-offer
+.I word
+.B \-\-host\-class
+.I word
+.RI [ writer\ options ]
+.RI < record.json
+.br
+.B plugin-qualification-db delete \-\-scope
+.IR user | system
+.B \-\-sha256
+.I hash
+.B \-\-format
+.I format
+.B \-\-uri
+.I uri
+.B \-\-offer
+.I word
+.B \-\-host\-class
+.I word
+.RI [ writer\ options ]
+.br
+.B plugin-qualification-db no-figures \-\-scope
+.IR user | system
+.B \-\-format
+.I format
+.B \-\-uri
+.I uri
+.B \-\-host
+.I word
+.B \-\-reason
+.I word
+.BI \-\-file " path" = sha256
+.RB ... " " [ \-\-at
+.IR iso-8601 ]
+.RI [ writer\ options ]
+.PP
+.IR "writer options" :
+.RB [ \-\-root
+.IR dir ]
+.RB [ \-\-contract\-dir
+.IR dir ]
 .PP
 .IR "common options" :
 .RB [ \-\-base
@@ -139,6 +183,42 @@ binary_path. Prints
 and exits 0, or prints the refusal code and its message and exits 1; a record that breaks the key rule gives
 .BR qualification-db.key-mismatch ,
 naming the key and the path.
+.TP
+.B put
+Writes one record with figures, a JSON document of plugin-qualify.qualification-record/1 on standard input, into the
+layer of the scope (the user layer, or the system layer /var/lib/omx/qualification/qualification.sqlite), in one
+transaction: the layer's record of the same key (sha256, format, uri, offer, host class) is replaced whole, the
+plugin's records with no figures are removed, and one claim is made per measured cell. A missing layer is made from the
+store's DDL; a layer of an older store version is migrated first. The same rows
+.BR plugin-qualification-db-write (1)
+writes for the same input, which this verb replaces.
+.TP
+.B delete
+Removes the layer's record of a key, and its plugin row when no record of it is left. A key the layer does not hold,
+and a layer that is not there, are no error. The base is never touched.
+.TP
+.B no-figures
+Writes a quick check that ran and ended with no figures: the files it was about, in byte order of the path (each
+.IR path = sha256 ,
+split at the last
+.BR = ),
+and its reason, a word of QUALIFICATION_NO_FIGURES_REASONS. It replaces the plugin's earlier one of that host.
+.B \-\-at
+defaults to now, UTC.
+.PP
+The writer verbs print nothing and exit 0 on success. A refusal writes nothing, not even the layer file, prints one line
+.B plugin-qualification-db: refused:
+.IR code : " why"
+on standard error and exits 1; the codes are the library's (qualification-db.word-unknown,
+qualification-db.field-type, qualification-db.field-unmapped, qualification-db.field-absent,
+qualification-db.files-unordered, qualification-db.key-not-the-binary, ... or the contract loader's own). A usage
+error exits 2.
+.B \-\-root
+is for tests: the directory that holds the layer file, in place of the scope's.
+.B \-\-contract\-dir
+defaults to the value of
+.BR OMX_CONTRACT_PATH ,
+else the installed contract directory.
 .SH OPTIONS
 .TP
 .BI \-\-base " path"

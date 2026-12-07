@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com> */
-/* plugin-qualification-db: the command over the reader (this repository's qualification store spec, sections 2 and 6).
+/* plugin-qualification-db: the command over the reader and the writer (this repository's qualification store spec, sections 2 and 6).
  * The only program that reads PLUGIN_QUALIFICATION_DB_BASE, PLUGIN_QUALIFICATION_DB_USER and OMX_CONTRACT_PATH. */
 #define _GNU_SOURCE
 #include <plugin-qualification-db/pqdb.h>
@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define INSTALLED_BASE "/usr/share/omx/qualification/qualification.sqlite"
@@ -200,6 +201,128 @@ static int check_key(const pqdb_result *r, void *ctx)
     return 0;
 }
 
+/* ---- the writer's verbs (spec section 6.1; the qualification recut, wave W1): put, delete, no-figures ----
+ * The C twin of plugin-qualification-db-write, same flags, same exits: a refusal prints
+ * `plugin-qualification-db: refused: <code>: <why>` on standard error, writes nothing and exits 1; a usage error exits 2;
+ * success prints nothing and exits 0. --root (TEST ONLY) names the directory that holds the layer file. */
+#define LAYER_FILE "qualification.sqlite"
+#define WRITER_FILES_MAX 4096
+
+/* Post: the writer verbs' usage on standard error. */
+static void writer_usage(void)
+{
+    fprintf(stderr,
+        "usage: plugin-qualification-db put --scope user|system --offer WORD --host-class WORD   (the record on standard input)\n"
+        "       plugin-qualification-db delete --scope user|system --sha256 H --format F --uri U --offer WORD --host-class WORD\n"
+        "       plugin-qualification-db no-figures --scope user|system --format F --uri U --host WORD --reason WORD\n"
+        "           --file PATH=SHA256 ... [--at ISO-8601]\n"
+        "writer options: --root DIR (TEST ONLY: the directory of the layer file) --contract-dir DIR\n"
+        "  (absent: OMX_CONTRACT_PATH, then the installed directory)\n");
+}
+
+/* Pre: e a refusal. Post: its one line on standard error; 1, the exit of a refusal. */
+static int refused(const pqdb_error *e)
+{
+    fprintf(stderr, "plugin-qualification-db: refused: %s: %s\n", e->code ? e->code : "qualification-db.unreadable", e->message);
+    return 1;
+}
+
+/* Pre: standard input readable. Post: its bytes (malloc'd, NUL-terminated) and *len, or NULL out of memory/unreadable. */
+static char *read_all(FILE *f, size_t *len)
+{
+    size_t cap = 65536, n = 0, got;
+    char *b = malloc(cap), *nb;
+    if (!b) return NULL;
+    while ((got = fread(b + n, 1, cap - n - 1, f)) > 0) {
+        n += got;
+        if (cap - n - 1 == 0) {
+            if (!(nb = realloc(b, cap * 2))) { free(b); return NULL; }
+            b = nb;
+            cap *= 2;
+        }
+    }
+    if (ferror(f)) { free(b); return NULL; }
+    b[n] = 0;
+    *len = n;
+    return b;
+}
+
+/* Pre: argv[1] is put, delete or no-figures. Post: the verb done through pqdb_put / pqdb_delete / pqdb_put_no_figures,
+ * exit 0; a refusal 1; a usage error 2. */
+static int writer_main(int argc, char **argv)
+{
+    const char *verb = argv[1], *scope = NULL, *offer = NULL, *cls = NULL, *root = NULL, *cdir = NULL, *sha = NULL;
+    const char *format = NULL, *uri = NULL, *host = NULL, *reason = "", *at = NULL;
+    const char *paths[WRITER_FILES_MAX], *shas[WRITER_FILES_MAX];
+    char *fileargs[WRITER_FILES_MAX];
+    char layer[4200], now[32];
+    int nfiles = 0, is_put = strcmp(verb, "put") == 0, is_del = strcmp(verb, "delete") == 0, rc;
+    pqdb_place place = { NULL, NULL };
+    pqdb_error err = { NULL, "" };
+    pqdb_scope sc;
+    for (int i = 2; i < argc; i++) {
+        const char *a = argv[i], **target = NULL;
+        if (strcmp(a, "--scope") == 0) target = &scope;
+        else if (strcmp(a, "--root") == 0) target = &root;
+        else if (strcmp(a, "--contract-dir") == 0) target = &cdir;
+        else if (strcmp(a, "--offer") == 0 && (is_put || is_del)) target = &offer;
+        else if (strcmp(a, "--host-class") == 0 && (is_put || is_del)) target = &cls;
+        else if (strcmp(a, "--sha256") == 0 && is_del) target = &sha;
+        else if (strcmp(a, "--format") == 0 && !is_put) target = &format;
+        else if (strcmp(a, "--uri") == 0 && !is_put) target = &uri;
+        else if (strcmp(a, "--host") == 0 && !is_put && !is_del) target = &host;
+        else if (strcmp(a, "--reason") == 0 && !is_put && !is_del) target = &reason;
+        else if (strcmp(a, "--at") == 0 && !is_put && !is_del) target = &at;
+        else if (strcmp(a, "--file") == 0 && !is_put && !is_del) {
+            if (++i >= argc) { writer_usage(); return 2; }
+            if (nfiles >= WRITER_FILES_MAX) { fprintf(stderr, "more than %d --file\n", WRITER_FILES_MAX); return 2; }
+            fileargs[nfiles++] = argv[i];
+            continue;
+        } else { writer_usage(); return 2; }
+        if (++i >= argc) { writer_usage(); return 2; }
+        *target = argv[i];
+    }
+    if (!scope || (strcmp(scope, "user") != 0 && strcmp(scope, "system") != 0)) { writer_usage(); return 2; }
+    if ((is_put || is_del) && (!offer || !cls)) { writer_usage(); return 2; }
+    if (is_del && (!sha || !format || !uri)) { writer_usage(); return 2; }
+    if (!is_put && !is_del && (!format || !uri || !host)) { writer_usage(); return 2; }
+    sc = strcmp(scope, "system") == 0 ? PQDB_SCOPE_SYSTEM : PQDB_SCOPE_USER;
+    if (root) {
+        if (snprintf(layer, sizeof layer, "%s/" LAYER_FILE, root) >= (int)sizeof layer) { fprintf(stderr, "--root: too long\n"); return 2; }
+        place.layer = layer;
+    }
+    if (!cdir) cdir = getenv("OMX_CONTRACT_PATH");
+    if (cdir && *cdir) place.contract_dir = cdir;
+    if (is_put) {
+        size_t len = 0;
+        char *rec = read_all(stdin, &len);
+        if (!rec) { err.code = "qualification-db.file-unreadable"; snprintf(err.message, sizeof err.message, "standard input: unreadable"); return refused(&err); }
+        rc = pqdb_put(sc, &place, offer, cls, rec, len, &err);
+        free(rec);
+        return rc == 0 ? 0 : refused(&err);
+    }
+    if (is_del)
+        return pqdb_delete(sc, &place, sha, format, uri, offer, cls, &err) == 0 ? 0 : refused(&err);
+    for (int i = 0; i < nfiles; i++) {
+        char *eq = strrchr(fileargs[i], '=');   /* the last '=': a path may hold one, a digest never */
+        if (!eq) {
+            err.code = "qualification-db.field-type";
+            snprintf(err.message, sizeof err.message, "--file %s: not <path>=<sha256>", fileargs[i]);
+            return refused(&err);
+        }
+        *eq = 0;
+        paths[i] = fileargs[i];
+        shas[i] = eq + 1;
+    }
+    if (!at) {
+        time_t t = time(NULL);
+        struct tm tm;
+        strftime(now, sizeof now, "%Y-%m-%dT%H:%M:%SZ", gmtime_r(&t, &tm));
+        at = now;
+    }
+    return pqdb_put_no_figures(sc, &place, format, uri, host, reason, at, nfiles, paths, shas, &err) == 0 ? 0 : refused(&err);
+}
+
 int main(int argc, char **argv)
 {
     const char *base = NULL, *user = NULL, *cdir = NULL, *scope = NULL, *layer = NULL;
@@ -213,8 +336,10 @@ int main(int argc, char **argv)
     char homepath[4096];
     int is_query, is_counts, is_check;
 
-    if (argc < 2) { usage(); return 2; }
+    if (argc < 2) { usage(); writer_usage(); return 2; }
     verb = argv[1];
+    if (strcmp(verb, "put") == 0 || strcmp(verb, "delete") == 0 || strcmp(verb, "no-figures") == 0)
+        return writer_main(argc, argv);
     is_query = strcmp(verb, "query") == 0; is_counts = strcmp(verb, "counts") == 0; is_check = strcmp(verb, "check") == 0;
     if (!is_query && !is_counts && !is_check) { usage(); return 2; }
     for (int i = 2; i < argc; i++) {

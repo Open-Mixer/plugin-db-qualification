@@ -173,6 +173,21 @@ int  pqdb_put_no_figures(pqdb_scope scope, const pqdb_place *place, const char *
                          const char *reason, const char *at, int n, const char *const *path, const char *const *sha256,
                          pqdb_error *err);
 
+/* One record with figures (section 6.1; the Python writer's put): `record` holds `len` bytes of a qualification record
+   (plugin-qualify.qualification-record/1, JSON), `offer` and `host_class` the key's other words. The layer's record of
+   the same shadow key (sha256, format, uri, offer, host class) is replaced whole, the plugin's records with no figures
+   go (section 6.0), and one claim is made per measured cell. The record is named by its probe file's name without
+   `.<offer>.probe.json`.
+   Pre: the words are the installed domains'; the record a JSON object as section 3.5 describes it.
+   Post: 0 and the record in the layer, the same rows plugin-qualification-db-write puts for the same input
+   (test/test_writer_parity.sh); or a refusal, nothing written, by the Python's names: qualification-db.file-unreadable
+   (not JSON), .field-type, .field-unmapped, .field-absent, .empty-object, .array-empty, .word-unknown,
+   .file-scheme-unknown, .path-absolute, .files-empty, .files-duplicate, .files-unordered, .binary-not-in-files,
+   .key-not-the-binary, .file-name, .schema-refused, .not-a-store, .not-a-user-layer, .schema-other, or the contract
+   loader's own code. Added at 0.1.15; the soname is kept. */
+int  pqdb_put(pqdb_scope scope, const pqdb_place *place, const char *offer, const char *host_class, const char *record,
+              size_t len, pqdb_error *err);
+
 /* The layer's record of a shadow key (sha256, format, uri, offer, host class), and its plugin row when no record of it
    is left. A key the layer does not hold, and a layer that is not there, are no error and change nothing; the base is
    never touched.

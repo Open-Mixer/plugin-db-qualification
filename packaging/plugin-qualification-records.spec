@@ -179,6 +179,8 @@ done
 %dir %{_datadir}/plugin-qualification-db
 %{_datadir}/plugin-qualification-db/qualification.sql
 %{_datadir}/plugin-qualification-db/migrations/
+%{_datadir}/plugin-qualification-db/bench-plugins.json
+%{_datadir}/plugin-qualification-db/bench-plugins.schema.json
 
 %files -n plugin-qualification-db-write
 %license LICENSE

@@ -21,7 +21,7 @@ These binary packages come from this source. The names are the Debian ones; the 
 | `libplugin-qualification-db-dev` (RPM: `-devel`) | The header, the `.so` link and `plugin-qualification-db.pc`. The `.pc` variable `schema` names the DDL. |
 | `plugin-qualification-db` | The command. `plugin-qualification-db query --json` prints results; `check` opens both layers and the words they hold. |
 | `plugin-qualification-db-write` | The writer: `plugin-qualification-db-write put` and `delete`, and the Python module behind them. It writes the user layer and the system layer. |
-| `plugin-qualification-db-schema` | The DDL, once, at `/usr/share/plugin-qualification-db/qualification.sql`. The writer and test fixtures read it from there. |
+| `plugin-qualification-db-schema` | The DDL, once, at `/usr/share/plugin-qualification-db/qualification.sql`. The writer and test fixtures read it from there. Beside it, `bench-plugins.json` (and its schema): the one bench plugin inventory, every plugin a bench measures, which each bench reads its rows from (`.pc` variable `benchplugins`). |
 
 The records package is per architecture. The library, the command and `-dev` are built for each. The writer and the
 schema package are the same on every architecture. Every package is versioned together.

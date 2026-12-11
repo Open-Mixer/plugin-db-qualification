@@ -74,18 +74,21 @@ $(BUILD)/plugin-qualification-db: src/plugin-qualification-db.c $(BUILD)/$(SONAM
 # built earlier (a staged test install) can carry another prefix
 # the DDL (plugin-qualification-db-schema) and the writer's module and command (-write) share one directory: the module
 # finds the DDL beside itself
-install: all
-	install -d $(DESTDIR)$(MANDIR)/man1 $(DESTDIR)$(LIBDIR)/pkgconfig $(DESTDIR)$(BINDIR) $(DESTDIR)$(INCLUDEDIR)/plugin-qualification-db \
-	  $(DESTDIR)$(DATADIR)/plugin-qualification-db
+# the data of plugin-qualification-db-schema, which needs no build: the DDL, its migrations, and the bench plugin
+# inventory with its schema (one inventory every bench reads its rows from)
+install-data:
+	install -d $(DESTDIR)$(DATADIR)/plugin-qualification-db/migrations
+	install -m 0644 schema/qualification.sql schema/word-columns.tsv $(DESTDIR)$(DATADIR)/plugin-qualification-db/
+	install -m 0644 $(MIGRATION) $(DESTDIR)$(DATADIR)/plugin-qualification-db/migrations/
+	install -m 0644 inventory/bench-plugins.json schema/bench-plugins.schema.json $(DESTDIR)$(DATADIR)/plugin-qualification-db/
+
+install: all install-data
+	install -d $(DESTDIR)$(MANDIR)/man1 $(DESTDIR)$(LIBDIR)/pkgconfig $(DESTDIR)$(BINDIR) $(DESTDIR)$(INCLUDEDIR)/plugin-qualification-db
 	install -m 0755 $(BUILD)/$(SONAME) $(DESTDIR)$(LIBDIR)/
 	ln -sf $(SONAME) $(DESTDIR)$(LIBDIR)/libplugin-qualification-db.so
 	install -m 0755 $(BUILD)/plugin-qualification-db $(DESTDIR)$(BINDIR)/
 	install -m 0644 man/plugin-qualification-db.1 $(DESTDIR)$(MANDIR)/man1/
 	install -m 0644 include/plugin-qualification-db/pqdb.h $(DESTDIR)$(INCLUDEDIR)/plugin-qualification-db/
-	install -m 0644 schema/qualification.sql $(DESTDIR)$(DATADIR)/plugin-qualification-db/
-	install -m 0644 schema/word-columns.tsv $(DESTDIR)$(DATADIR)/plugin-qualification-db/
-	install -d $(DESTDIR)$(DATADIR)/plugin-qualification-db/migrations
-	install -m 0644 $(MIGRATION) $(DESTDIR)$(DATADIR)/plugin-qualification-db/migrations/
 	install -m 0644 tools/qualification_db.py $(DESTDIR)$(DATADIR)/plugin-qualification-db/
 	sed -e 's|@MODULEDIR@|$(DATADIR)/plugin-qualification-db|' tools/plugin-qualification-db-write \
 	  > $(DESTDIR)$(BINDIR)/plugin-qualification-db-write
@@ -135,4 +138,15 @@ check: $(BUILD)/test_reader $(BUILD)/plugin-qualification-db $(BUILD)/shim.so $(
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: lib cmd all install check clean
+.PHONY: lib cmd all install install-data check clean
+
+# The contract ratchet (omx-contract's omx-contract-ratchet, docs/contract-ratchet.md there; never a copy here, #164): every
+# exported function a change touches states PRE: and POST: (or doxygen's @pre and @post) in its doc comment and checks its PRE;
+# judged against the merge base with devel (CONTRACT_BASE=<ref> names another), so only touched code is held to it and
+# nothing is rewritten in bulk. OMX_CONTRACT_RATCHET=<command> runs another build of the tool.
+OMX_CONTRACT_RATCHET ?= omx-contract-ratchet
+.PHONY: contract-ratchet
+contract-ratchet:
+	$(OMX_CONTRACT_RATCHET) --self-test c py
+	$(OMX_CONTRACT_RATCHET) c . --src include --src src
+	$(OMX_CONTRACT_RATCHET) py . --src tools

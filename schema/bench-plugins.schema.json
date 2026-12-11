@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The bench plugin inventory",
+  "description": "Every plugin a bench of OpenMixer measures, once (inventory/bench-plugins.json). No instrument or MIDI-only flag: a bench reads those from the plugin's TTL or CLAP features when it resolves the row.",
+  "type": "object",
+  "required": ["schema", "plugins"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "plugin-qualification-bench-plugins/1"},
+    "about": {"type": "string"},
+    "plugins": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[a-z0-9][a-z0-9-]*$"},
+      "additionalProperties": {"$ref": "#/$defs/plugin"}
+    }
+  },
+  "$defs": {
+    "plugin": {
+      "type": "object",
+      "required": ["name", "benches"],
+      "additionalProperties": false,
+      "anyOf": [{"required": ["clap"]}, {"required": ["lv2"]}, {"required": ["match"]}],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "package": {"type": "string", "minLength": 1, "description": "the distribution package that installs it, where one does"},
+        "clap": {"type": "string", "pattern": "^[^#/]+\\.clap#[^#]+$", "description": "<file>.clap#<plugin id>"},
+        "lv2": {"type": "string", "minLength": 1, "description": "the LV2 plugin URI"},
+        "match": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1},
+                  "description": "patterns an LV2 URI of its build matches, in order of preference, for a host where the URI is found by lv2ls"},
+        "collection": {"const": true, "description": "a bundle set: one row per plugin it installs"},
+        "exclude": {"type": "string", "minLength": 1, "description": "a pattern dropping the URIs of a collection that are not its kind"},
+        "params": {"type": "object", "additionalProperties": {"type": "number"}, "description": "parameter values a bench sets so the plugin does work"},
+        "needs": {"type": "string", "minLength": 1, "description": "what a bench must be given to load it (a licensed or separately installed product)"},
+        "benches": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": false,
+          "properties": {
+            "desk": {"type": "object", "required": ["key"], "additionalProperties": false,
+                     "properties": {"key": {"type": "string", "minLength": 1}}},
+            "clap-core": {"type": "object", "required": ["row"], "additionalProperties": false,
+                          "properties": {"row": {"type": "string", "minLength": 1}}},
+            "zynthian": {"type": "object", "required": ["slug", "group"], "additionalProperties": false,
+                         "properties": {"slug": {"type": "string", "minLength": 1},
+                                        "group": {"enum": ["native", "synth", "midi", "effect"]},
+                                        "name": {"type": "string", "minLength": 1}}}
+          }
+        }
+      }
+    }
+  }
+}

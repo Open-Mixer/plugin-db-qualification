@@ -14,6 +14,9 @@ schema=$(PKG_CONFIG_PATH=$root$libdir/pkgconfig pkg-config --variable=schema plu
 [ "$schema" = "/usr/share/plugin-qualification-db/qualification.sql" ] || note "pkg-config --variable=schema gave '$schema'"
 cmp -s "$root/usr/share/plugin-qualification-db/qualification.sql" schema/qualification.sql || note "the installed DDL is not schema/qualification.sql"
 cmp -s "$root/usr/share/plugin-qualification-db/migrations/1-to-5.sql" schema/migrations/1-to-5.sql || note "the installed migration is not schema/migrations/1-to-5.sql"
+cmp -s "$root/usr/share/plugin-qualification-db/bench-plugins.json" inventory/bench-plugins.json || note "the installed bench inventory is not inventory/bench-plugins.json"
+inv=$(PKG_CONFIG_PATH=$root$libdir/pkgconfig pkg-config --variable=benchplugins plugin-qualification-db 2>&1)
+[ "$inv" = "/usr/share/plugin-qualification-db/bench-plugins.json" ] || note "pkg-config --variable=benchplugins gave '$inv'"
 [ -f "$root/usr/include/plugin-qualification-db/pqdb.h" ] || note "no header"
 [ -f "$root/usr/share/man/man1/plugin-qualification-db.1" ] || note "no manual page"
 for w in 'records' 'scope' 'binary\\-path' 'layer' 'counts' 'key\\-mismatch\|key-mismatch'; do

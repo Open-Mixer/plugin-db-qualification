@@ -450,7 +450,11 @@ WORD_COLUMNS = os.path.join(os.path.dirname(SCHEMA_SQL), "word-columns.tsv")
 
 
 def load_word_columns(path=None):
-    """{(table, column): [(domain, item)]} of the word columns' declaration, in its order (section 3.4)."""
+    """{(table, column): [(domain, item)]} of the word columns' declaration, in its order (section 3.4).
+
+    PRE: path None (the declaration beside the DDL) or a file's path.
+    POST: every (table, column) once, each with at least one (domain, item); or Refusal schema-unreadable."""
+    assert path is None or isinstance(path, (str, os.PathLike)), path
     path = path or WORD_COLUMNS
     out = {}
     try:
@@ -471,6 +475,7 @@ def load_word_columns(path=None):
                 out[(parts[0], parts[1])] = items
     except OSError as e:
         raise Refusal("schema-unreadable", f"{path}: {e}") from e
+    assert all(items for items in out.values())
     return out
 
 

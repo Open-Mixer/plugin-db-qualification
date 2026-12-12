@@ -10,6 +10,7 @@
 #include "pqdb_record_map.h" /* PQ_RECORD, rendered from tools/qualification_db.py's RECORD (committed) */
 #include "pqdb_json.h"
 
+#include <omxcontract/omx_check.h>   /* OMXC_PRE, OMXC_POST: the checked conditions (omx-contract >= 0.28.0) */
 #include <omxcontract/omx_domain.h>
 #include <sqlite3.h>
 #include <plugin-db/pin.h>   /* the digest of a file, elf-load/1 and file/1: the rehash of 3 to 4 */
@@ -73,11 +74,15 @@ const char *pqdb_message(const pqdb *db)
     return db->msg[0] ? db->msg : NULL;
 }
 
+/** The name of a status (pqdb.h).
+ * PRE: none: any int is a status or not one.
+ * POST: NULL for 0, a positive value, a status below S_LAST and S_CONTRACT (the loader's own code is in the error's
+ * code); otherwise the status's "qualification-db.<name>". */
 const char *pqdb_code(int status)
 {
-    if (status >= 0 || status < S_LAST)
-        return NULL;
-    return CODES[-status];   /* NULL for S_CONTRACT: the loader's own code is in the error's code */
+    const char *code = status >= 0 || status < S_LAST ? NULL : CODES[-status];
+    OMXC_POST(!code || strncmp(code, "qualification-db.", 17) == 0);
+    return code;
 }
 
 static int fail(pqdb_error *err, int status, const char *fmt, ...)
@@ -1815,22 +1820,34 @@ int pqdb_counts(const pqdb *db, const char *layer, int (*each)(const char *forma
 #define FILE_SCHEME_WHOLE "file/1"
 #define WRITER_DOMAINS_MAX 16
 #define WORD_ROWS_MAX 1024
+/* a status this library returns: 0, or one of its refusals (the POST of every writer step) */
+#define PQDB_STATUS(st) ((st) <= S_OK && (st) >= S_LAST)
+/* the writer's steps run inside ONE transaction on the layer (layer_write): SQLite is out of autocommit there */
+#define IN_WRITE_TXN(h) ((h) != NULL && sqlite3_get_autocommit(h) == 0)
 
 /* the domains the word columns name, each opened once from the contract directory; the version recorded is its own */
 typedef struct { omx_domain *d[WRITER_DOMAINS_MAX]; char name[WRITER_DOMAINS_MAX][64]; int n; } wdomains;
 typedef struct { const char *tbl, *col, *domain, *item; } word_row;
 
+/** Close the domains of ds.
+ * PRE: ds holds 0 to WRITER_DOMAINS_MAX open domains.
+ * POST: each closed, ds->n 0. */
 static void wdomains_close(wdomains *ds)
 {
+    OMXC_PRE(ds && ds->n >= 0 && ds->n <= WRITER_DOMAINS_MAX);
     for (int i = 0; i < ds->n; i++)
         omx_domain_close(ds->d[i]);
     ds->n = 0;
+    OMXC_POST(ds->n == 0);
 }
 
-/* Pre: ds zeroed. Post: every domain PQDB_WORD_COLUMNS names, opened from cdir (NULL: the installed directory), sorted by
- * name; or a refusal with the loader's own code, ds closed. */
+/** Open every domain the word columns name.
+ * PRE: ds empty (ds->n 0).
+ * POST: S_OK and every domain PQDB_WORD_COLUMNS names, opened from cdir (NULL: the installed directory), sorted by name;
+ * or a refusal with the loader's own code, ds closed (ds->n 0). */
 static int wdomains_open(const char *cdir, wdomains *ds, pqdb_error *err)
 {
+    OMXC_PRE(ds && ds->n == 0);
     for (size_t c = 0; c < sizeof PQDB_WORD_COLUMNS / sizeof PQDB_WORD_COLUMNS[0]; c++) {
         const char *p = PQDB_WORD_COLUMNS[c].items;
         while (*p) {
@@ -1872,22 +1889,34 @@ static int wdomains_open(const char *cdir, wdomains *ds, pqdb_error *err)
             memcpy(tn, ds->name[j], 64); memcpy(ds->name[j], ds->name[j - 1], 64); memcpy(ds->name[j - 1], tn, 64);
             ds->d[j] = ds->d[j - 1]; ds->d[j - 1] = td;
         }
+    OMXC_POST(ds->n > 0 && ds->n <= WRITER_DOMAINS_MAX);
     return S_OK;
 }
 
+/** The open domain called by the first len bytes of name.
+ * PRE: ds open; name holds len bytes.
+ * POST: that domain, or NULL when ds holds none of that name. */
 static omx_domain *wdomain_named(const wdomains *ds, const char *name, size_t len)
 {
-    for (int i = 0; i < ds->n; i++)
-        if (strlen(ds->name[i]) == len && strncmp(ds->name[i], name, len) == 0)
-            return ds->d[i];
-    return NULL;
+    omx_domain *d = NULL;
+    int at = -1;
+    OMXC_PRE(ds && (name || len == 0));
+    for (int i = 0; i < ds->n && !d; i++)
+        if (strlen(ds->name[i]) == len && strncmp(ds->name[i], name, len) == 0) {
+            d = ds->d[i];
+            at = i;
+        }
+    OMXC_POST(d ? at >= 0 && ds->d[at] == d : at < 0);
+    return d;
 }
 
-/* Pre: ds open; tbl.col a column of PQDB_WORD_COLUMNS (else the set is empty). Post: set holds the column's items, a
- * pattern expanded to every item of its domain that matches it; S_CONTRACT (contract.item.absent) when an item, or every
- * match of a pattern, is not in its domain. */
+/** The items of one word column.
+ * PRE: ds open; tbl, col and set given (tbl.col not in PQDB_WORD_COLUMNS: the set is empty).
+ * POST: S_OK and set holds the column's items, at most MAX_ITEMS, a pattern expanded to every item of its domain that
+ * matches it; S_CONTRACT (contract.item.absent) when an item, or every match of a pattern, is not in its domain. */
 static int column_items(const wdomains *ds, const char *tbl, const char *col, item_set *set, pqdb_error *err)
 {
+    OMXC_PRE(ds && tbl && col && set);
     set->n = 0;
     for (size_t c = 0; c < sizeof PQDB_WORD_COLUMNS / sizeof PQDB_WORD_COLUMNS[0]; c++) {
         const char *p;
@@ -1922,15 +1951,20 @@ static int column_items(const wdomains *ds, const char *tbl, const char *col, it
             p = *end ? end + 1 : end;
         }
     }
+    OMXC_POST(set->n >= 0 && set->n <= MAX_ITEMS);
     return S_OK;
 }
 
-/* the item names of a column, ", "-joined and sorted, as the Python's Checker.describe says them */
+/** The item names of a column, ", "-joined and sorted, as the Python's Checker.describe says them.
+ * PRE: set holds 0 to MAX_ITEMS items; out holds size bytes, size >= 1.
+ * POST: out the names, NUL-terminated inside its size (truncated when longer). */
 static void describe(const item_set *set, char *out, size_t size)
 {
     const char *names[MAX_ITEMS];
     size_t at = 0;
-    int n = set->n;
+    int n;
+    OMXC_PRE(set && set->n >= 0 && set->n <= MAX_ITEMS && out && size >= 1);
+    n = set->n;
     for (int i = 0; i < n; i++)
         names[i] = set->it[i].item;
     for (int i = 1; i < n; i++)
@@ -1938,36 +1972,55 @@ static void describe(const item_set *set, char *out, size_t size)
     out[0] = 0;
     for (int i = 0; i < n && at < size; i++)
         at += (size_t)snprintf(out + at, size - at, "%s%s", i ? ", " : "", names[i]);
+    OMXC_POST(memchr(out, 0, size) != NULL);
 }
 
+/** The qsort order of word rows: by table, column, domain, then item.
+ * PRE: a and b word rows, every field a string.
+ * POST: < 0, 0 or > 0 as a sorts before, with or after b; 0 only when the items are equal too. */
 static int word_row_cmp(const void *a, const void *b)
 {
     const word_row *x = a, *y = b;
     int c;
-    if ((c = strcmp(x->tbl, y->tbl)) || (c = strcmp(x->col, y->col)) || (c = strcmp(x->domain, y->domain)))
-        return c;
-    return strcmp(x->item, y->item);
+    OMXC_PRE(x && y && x->tbl && y->tbl && x->col && y->col && x->domain && y->domain && x->item && y->item);
+    if (!(c = strcmp(x->tbl, y->tbl)) && !(c = strcmp(x->col, y->col)) && !(c = strcmp(x->domain, y->domain)))
+        c = strcmp(x->item, y->item);
+    OMXC_POST(c != 0 || strcmp(x->item, y->item) == 0);
+    return c;
 }
 
+/** The word check rows, written from the work space write_words gives (see the definition). */
 static int write_words_rows(sqlite3 *h, const char *path, const wdomains *ds, word_row *rows, item_set *sets, pqdb_error *err);
 
-/* Pre: h in a write transaction; ds open. Post: store_domain holds each domain at its version and word_check every
- * (table, column, domain, item) of the word columns, once each, in sorted order (the Python's _words). */
+/** The word check rows of a layer (the Python's _words).
+ * PRE: h in a write transaction; ds open.
+ * POST: S_OK, h still in it, store_domain holds each domain at its version and word_check every (table, column, domain,
+ * item) of the word columns, once each, in sorted order; or a refusal. */
 static int write_words(sqlite3 *h, const char *path, const wdomains *ds, pqdb_error *err)
 {
     enum { NCOLS = sizeof PQDB_WORD_COLUMNS / sizeof PQDB_WORD_COLUMNS[0] };
-    word_row *rows = calloc(WORD_ROWS_MAX, sizeof *rows);
-    item_set *sets = calloc(NCOLS, sizeof *sets);   /* the rows point into these: freed when the rows are written */
-    int st = write_words_rows(h, path, ds, rows, sets, err);
+    word_row *rows;
+    item_set *sets;
+    int st;
+    OMXC_PRE(IN_WRITE_TXN(h) && path && ds && ds->n > 0);
+    rows = calloc(WORD_ROWS_MAX, sizeof *rows);
+    sets = calloc(NCOLS, sizeof *sets);   /* the rows point into these: freed when the rows are written */
+    st = write_words_rows(h, path, ds, rows, sets, err);
     free(rows);
     free(sets);
+    OMXC_POST(PQDB_STATUS(st) && (st != S_OK || IN_WRITE_TXN(h)));
     return st;
 }
 
+/** The body of write_words, over its work space.
+ * PRE: h in a write transaction; ds open; rows WORD_ROWS_MAX rows and sets one set per word column, or either NULL
+ * (out of memory: refused).
+ * POST: S_OK, h still in it, the rows write_words names written, at least one word_check row; or a refusal. */
 static int write_words_rows(sqlite3 *h, const char *path, const wdomains *ds, word_row *rows, item_set *sets, pqdb_error *err)
 {
     int n = 0, st, k = 0;
     sqlite3_stmt *ins = NULL;
+    OMXC_PRE(IN_WRITE_TXN(h) && path && ds);
     if (!rows || !sets)
         return fail(err, S_UNREADABLE, "out of memory");
     for (size_t c = 0; c < sizeof PQDB_WORD_COLUMNS / sizeof PQDB_WORD_COLUMNS[0]; c++) {
@@ -2008,19 +2061,27 @@ static int write_words_rows(sqlite3 *h, const char *path, const wdomains *ds, wo
         k++;
     }
     sqlite3_finalize(ins);
-    return k > 0 ? S_OK : fail(err, S_NOT_A_STORE, "the word columns name no item");
+    if (k == 0)
+        return fail(err, S_NOT_A_STORE, "the word columns name no item");
+    OMXC_POST(k > 0 && k <= n && IN_WRITE_TXN(h));
+    return S_OK;
 }
 
-/* Pre: scope a pqdb_scope; place NULL or its fields NULL for the production places. Post: out the layer's file. */
+/** The file of a scope's layer.
+ * PRE: out holds size bytes, size >= 1; place NULL or its layer NULL for the production places.
+ * POST: S_OK and out the layer's file, a non-empty path; or a refusal (too long, no home, an unknown scope). */
 static int layer_of(pqdb_scope scope, const pqdb_place *place, char *out, size_t size, pqdb_error *err)
 {
+    OMXC_PRE(out && size >= 1);
     if (place && place->layer) {
         if (snprintf(out, size, "%s", place->layer) >= (int)size)
             return fail(err, S_UNREADABLE, "%s: the path is too long", place->layer);
+        OMXC_POST(strcmp(out, place->layer) == 0);
         return S_OK;
     }
     if (scope == PQDB_SCOPE_SYSTEM) {
         snprintf(out, size, "%s", SYSTEM_PATH);
+        OMXC_POST(out[0] == '/');
         return S_OK;
     }
     if (scope == PQDB_SCOPE_USER) {
@@ -2028,17 +2089,21 @@ static int layer_of(pqdb_scope scope, const pqdb_place *place, char *out, size_t
         if (!pw || !pw->pw_dir || strlen(pw->pw_dir) + sizeof USER_SUFFIX > size)
             return fail(err, S_UNREADABLE, "no home directory in the password database for the effective user");
         snprintf(out, size, "%s" USER_SUFFIX, pw->pw_dir);
+        OMXC_POST(out[0] != 0);
         return S_OK;
     }
     return fail(err, S_UNREADABLE, "unknown scope %d", (int)scope);
 }
 
-/* Pre: path an existing file. Post: *out the layer opened read-write with foreign keys on, at PQDB_SCHEMA_VERSION (an
- * older one migrated first, as the reader does), and a user layer; or a refusal and *out NULL. */
+/** Open an existing layer to write it.
+ * PRE: path an existing file; out given.
+ * POST: S_OK and *out the layer opened read-write in autocommit with foreign keys on, at PQDB_SCHEMA_VERSION (an older
+ * one migrated first, as the reader does), and a user layer; or a refusal and *out NULL. */
 static int writer_open_layer(const char *path, const char *cdir, sqlite3 **out, pqdb_error *err)
 {
     sqlite3 *h = NULL;
     int v = 0, got = 0, st, layer = -1;
+    OMXC_PRE(path && out);
     *out = NULL;
     for (int pass = 0; pass < 2; pass++) {
         if (sqlite3_open_v2(path, &h, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
@@ -2076,20 +2141,24 @@ static int writer_open_layer(const char *path, const char *cdir, sqlite3 **out, 
         return st;
     }
     *out = h;
+    OMXC_POST(*out && sqlite3_get_autocommit(*out) && v == PQDB_SCHEMA_VERSION && layer == 1);
     return S_OK;
 }
 
 typedef int (*layer_write_fn)(sqlite3 *h, const char *path, void *ctx, pqdb_error *err);
 
-/* Pre: path the layer's file. Post: write(ctx) ran in ONE transaction on the layer: an existing one opened (and migrated)
- * then BEGIN IMMEDIATE; a missing one made from the DDL in a temporary file beside it and renamed over the name, so a
- * reader never sees half a layer. A refusal writes nothing, not even the file. */
+/** One write of a layer, in ONE transaction.
+ * PRE: path the layer's file; write the step to run.
+ * POST: S_OK and write(ctx) committed on the layer: an existing one opened (and migrated) then BEGIN IMMEDIATE; a missing
+ * one made from the DDL in a temporary file beside it and renamed over the name, so a reader never sees half a layer.
+ * Or a refusal, and nothing written, not even the file. */
 static int layer_write(const char *path, const char *cdir, layer_write_fn write, void *ctx, pqdb_error *err)
 {
     char dir[4096], tmp[4200], ver[64];
     sqlite3 *h = NULL;
     int st, e, made = 0, fd;
     char *slash;
+    OMXC_PRE(path && *path && write);
     if (exists(path, &e)) {
         if ((st = writer_open_layer(path, cdir, &h, err)) != S_OK)
             return st;
@@ -2101,6 +2170,7 @@ static int layer_write(const char *path, const char *cdir, layer_write_fn write,
                 sqlite3_exec(h, "ROLLBACK", NULL, NULL, NULL);
         }
         sqlite3_close(h);
+        OMXC_POST(PQDB_STATUS(st));
         return st;
     }
     if (e != ENOENT && e != ENOTDIR)
@@ -2149,6 +2219,7 @@ static int layer_write(const char *path, const char *cdir, layer_write_fn write,
         st = fail(err, S_UNREADABLE, "%s: %s", path, strerror(errno));
         goto undo;
     }
+    OMXC_POST(exists(path, &e));
     return S_OK;
 undo:
     if (h) sqlite3_close(h);
@@ -2160,6 +2231,7 @@ undo:
     }
     if (made)
         rmdir(dir);
+    OMXC_POST(st != S_OK && PQDB_STATUS(st));
     return st;
 }
 
@@ -2170,14 +2242,17 @@ typedef struct {
     const char *const *path, *const *sha256;
 } nf_job;
 
-/* Pre: h in a write transaction. Post: the word check rows, the plugin's earlier no-figures record of the host removed and
- * this one inserted with its files in order, scheme file/1 (the Python's put_no_figures write()). */
+/** The rows of a record with no figures (the Python's put_no_figures write()).
+ * PRE: h in a write transaction; ctx an nf_job of n >= 1 files.
+ * POST: S_OK, h still in it: the word check rows, the plugin's earlier no-figures record of the host removed and this
+ * one inserted with its files in order, scheme file/1; or a refusal (schema-refused). */
 static int nf_write(sqlite3 *h, const char *path, void *ctx, pqdb_error *err)
 {
     const nf_job *j = ctx;
     sqlite3_stmt *st = NULL;
     sqlite3_int64 nf;
     int s;
+    OMXC_PRE(IN_WRITE_TXN(h) && j && j->n >= 1 && j->path && j->sha256);
     if ((s = write_words(h, path, j->ds, err)) != S_OK)
         return s;
     if (sqlite3_prepare_v2(h, "DELETE FROM no_figures WHERE format = ? AND uri = ? AND host = ?", -1, &st, NULL) != SQLITE_OK)
@@ -2212,6 +2287,7 @@ static int nf_write(sqlite3 *h, const char *path, void *ctx, pqdb_error *err)
         sqlite3_reset(st);
     }
     sqlite3_finalize(st);
+    OMXC_POST(IN_WRITE_TXN(h));
     return S_OK;
 refused:
     s = fail(err, S_SCHEMA_REFUSED, "no_figures: %s", sqlite3_errmsg(h));
@@ -2219,22 +2295,29 @@ refused:
     return s;
 }
 
-/* the word check of one value of a column: S_OK, or `code` naming the column's items */
+/** The word check of one value of a column.
+ * PRE: ds open; tbl.col a word column; code a refusal status.
+ * POST: S_OK when word is one of the column's items (or an adapter code it takes); else `code` naming the items, or the
+ * column's own refusal. */
 static int check_value(const wdomains *ds, const char *tbl, const char *col, const char *word, int code, pqdb_error *err)
 {
     item_set set;
     char names[1024];
-    int st = column_items(ds, tbl, col, &set, err);
-    if (st != S_OK)
-        return st;
-    if (word && *word && (in_items(&set, word, NULL) || adapter_code_ok(&set, word)))
-        return S_OK;
-    describe(&set, names, sizeof names);
-    if (code == S_NO_FIGURES_REASON)
-        return fail(err, code, "'%s' is no word of %s", word ? word : "", names);
-    return fail(err, code, "%s.%s: '%s' is no word of %s", tbl, col, word ? word : "", names);
+    int st;
+    OMXC_PRE(ds && tbl && col && code < 0 && code >= S_LAST);
+    st = column_items(ds, tbl, col, &set, err);
+    if (st == S_OK && !(word && *word && (in_items(&set, word, NULL) || adapter_code_ok(&set, word)))) {
+        describe(&set, names, sizeof names);
+        if (code == S_NO_FIGURES_REASON)
+            st = fail(err, code, "'%s' is no word of %s", word ? word : "", names);
+        else
+            st = fail(err, code, "%s.%s: '%s' is no word of %s", tbl, col, word ? word : "", names);
+    }
+    OMXC_POST(PQDB_STATUS(st));
+    return st;
 }
 
+/* Pre/Post: pqdb.h (PRE and POST there). */
 int pqdb_put_no_figures(pqdb_scope scope, const pqdb_place *place, const char *format, const char *uri, const char *host,
                         const char *reason, const char *at, int n, const char *const *path, const char *const *sha256,
                         pqdb_error *err)
@@ -2243,6 +2326,8 @@ int pqdb_put_no_figures(pqdb_scope scope, const pqdb_place *place, const char *f
     wdomains ds = { .n = 0 };
     nf_job j = { &ds, format, uri, host, reason, at, n, path, sha256 };
     int st;
+    OMXC_PRE((scope == PQDB_SCOPE_USER || scope == PQDB_SCOPE_SYSTEM || (place && place->layer)) &&
+             (n < 1 || (path && sha256)));
     if ((st = layer_of(scope, place, file, sizeof file, err)) != S_OK)
         return st;
     if ((st = wdomains_open(place ? place->contract_dir : NULL, &ds, err)) != S_OK)
@@ -2267,12 +2352,16 @@ int pqdb_put_no_figures(pqdb_scope scope, const pqdb_place *place, const char *f
             st = layer_write(file, place ? place->contract_dir : NULL, nf_write, &j, err);
     }
     wdomains_close(&ds);
+    OMXC_POST(PQDB_STATUS(st) && ds.n == 0);
     return st;
 }
 
 typedef struct { const char *sha256, *format, *uri, *offer, *host_class; } del_job;
 
-/* Pre: h in a write transaction. Post: the record of the key gone, and its plugin row when no record of it is left. */
+/** The delete of one record.
+ * PRE: h in a write transaction; ctx a del_job, every field given.
+ * POST: S_OK, h still in it: the record of the key gone, and its plugin row when no record of it is left; or a refusal
+ * (schema-refused). */
 static int del_write(sqlite3 *h, const char *path, void *ctx, pqdb_error *err)
 {
     const del_job *j = ctx;
@@ -2280,6 +2369,7 @@ static int del_write(sqlite3 *h, const char *path, void *ctx, pqdb_error *err)
     sqlite3_int64 pid = 0;
     int have = 0, s;
     (void)path;
+    OMXC_PRE(IN_WRITE_TXN(h) && j && j->sha256 && j->format && j->uri && j->offer && j->host_class);
     if (sqlite3_prepare_v2(h, "SELECT plugin_id FROM plugin WHERE sha256 = ? AND format = ? AND uri = ?", -1, &st, NULL) != SQLITE_OK)
         goto refused;
     sqlite3_bind_text(st, 1, j->sha256, -1, SQLITE_STATIC);
@@ -2306,6 +2396,7 @@ static int del_write(sqlite3 *h, const char *path, void *ctx, pqdb_error *err)
     if (sqlite3_step(st) != SQLITE_DONE)
         goto refused;
     sqlite3_finalize(st);
+    OMXC_POST(IN_WRITE_TXN(h));
     return S_OK;
 refused:
     s = fail(err, S_SCHEMA_REFUSED, "record: %s", sqlite3_errmsg(h));
@@ -2313,6 +2404,7 @@ refused:
     return s;
 }
 
+/* Pre/Post: pqdb.h (PRE and POST there). */
 int pqdb_delete(pqdb_scope scope, const pqdb_place *place, const char *sha256, const char *format, const char *uri,
                 const char *offer, const char *host_class, pqdb_error *err)
 {
@@ -2320,15 +2412,18 @@ int pqdb_delete(pqdb_scope scope, const pqdb_place *place, const char *sha256, c
     del_job j = { sha256, format, uri, offer, host_class };
     int st, e;
     size_t len = sha256 ? strlen(sha256) : 0;
+    OMXC_PRE(scope == PQDB_SCOPE_USER || scope == PQDB_SCOPE_SYSTEM || (place && place->layer));
     if (len != 64 || strspn(sha256, "0123456789abcdef") != 64)
-        return fail(err, S_FIELD_TYPE, "--sha256: '%s' is not 64 lower-case hex digits", sha256 ? sha256 : "");
-    if (!format || !uri || !offer || !host_class)
-        return fail(err, S_FIELD_TYPE, "a record's key is its sha256, format, uri, offer and host class: one is missing");
-    if ((st = layer_of(scope, place, file, sizeof file, err)) != S_OK)
-        return st;
-    if (!exists(file, &e))
-        return S_OK;   /* no layer, no record: nothing to delete, and no error */
-    return layer_write(file, place ? place->contract_dir : NULL, del_write, &j, err);
+        st = fail(err, S_FIELD_TYPE, "--sha256: '%s' is not 64 lower-case hex digits", sha256 ? sha256 : "");
+    else if (!format || !uri || !offer || !host_class)
+        st = fail(err, S_FIELD_TYPE, "a record's key is its sha256, format, uri, offer and host class: one is missing");
+    else if ((st = layer_of(scope, place, file, sizeof file, err)) != S_OK) {}
+    else if (!exists(file, &e))
+        st = S_OK;   /* no layer, no record: nothing to delete, and no error */
+    else
+        st = layer_write(file, place ? place->contract_dir : NULL, del_write, &j, err);
+    OMXC_POST(PQDB_STATUS(st));
+    return st;
 }
 
 /* ==== the writer: a record with figures (section 6.1), the C twin of tools/qualification_db.py's put ====
@@ -2341,26 +2436,37 @@ typedef struct { const char *col; int t; long long i; double d; const char *s; s
 typedef struct prow prow;
 struct prow { const char *table; pcol *c; int nc, cc; const pq_node *link; prow **k; int nk, ck; };
 
-/* Post: an empty row of table (no column, no kid), or NULL out of memory. */
+/** A new row.
+ * PRE: table a table's name.
+ * POST: an empty row of table (no column, no kid), or NULL out of memory. */
 static prow *prow_new(const char *table)
 {
-    prow *r = calloc(1, sizeof *r);
+    prow *r;
+    OMXC_PRE(table && *table);
+    r = calloc(1, sizeof *r);
     if (r) r->table = table;
+    OMXC_POST(!r || (r->table == table && r->nc == 0 && r->nk == 0));
     return r;
 }
-/* Post: r, its columns and every kid freed; NULL is no-op. */
+/** Free a row and its tree.
+ * PRE: r NULL (a no-op) or a row of prow_new, its counts inside their capacities.
+ * POST: none observable: r, its columns and every kid are freed. */
 static void prow_free(prow *r)
 {
     if (!r) return;
+    OMXC_PRE(r->nk >= 0 && r->nk <= r->ck && r->nc >= 0 && r->nc <= r->cc);
     for (int i = 0; i < r->nk; i++) prow_free(r->k[i]);
     free(r->k);
     free(r->c);
     free(r);
 }
-/* Post: col set to the value (an earlier value of it replaced in its place, as a dict's), 0; -1 out of memory. */
+/** Set a column of a row, as a dict's item.
+ * PRE: r a row; col a column's name; t 0 NULL, 1 integer, 2 real, 3 text (s, sl bytes).
+ * POST: 0 and col holds the value (an earlier value of it replaced in its place); -1 out of memory, r unchanged. */
 static int prow_set(prow *r, const char *col, int t, long long i, double d, const char *s, size_t sl)
 {
     int at;
+    OMXC_PRE(r && col && t >= 0 && t <= 3 && (t != 3 || s));
     for (at = 0; at < r->nc && strcmp(r->c[at].col, col) != 0; at++) {}
     if (at == r->nc) {
         if (r->nc == r->cc) {
@@ -2372,18 +2478,27 @@ static int prow_set(prow *r, const char *col, int t, long long i, double d, cons
         r->nc++;
     }
     r->c[at] = (pcol){ col, t, i, d, s, sl };
+    OMXC_POST(at < r->nc && r->c[at].col == col && r->c[at].t == t);
     return 0;
 }
-/* Post: the column col of r, or NULL when r has none. */
+/** A column of a row.
+ * PRE: r a row; col a column's name.
+ * POST: the column col of r, or NULL when r has none. */
 static const pcol *prow_get(const prow *r, const char *col)
 {
-    for (int i = 0; i < r->nc; i++)
-        if (strcmp(r->c[i].col, col) == 0) return &r->c[i];
-    return NULL;
+    const pcol *c = NULL;
+    OMXC_PRE(r && col);
+    for (int i = 0; i < r->nc && !c; i++)
+        if (strcmp(r->c[i].col, col) == 0) c = &r->c[i];
+    OMXC_POST(!c || strcmp(c->col, col) == 0);
+    return c;
 }
-/* Post: kid appended to p's kids (p owns it now), 0; -1 out of memory (kid not taken). */
+/** Give a row a kid.
+ * PRE: p a row; kid a row no other row holds.
+ * POST: 0 and kid appended to p's kids (p owns it now); -1 out of memory (kid not taken). */
 static int prow_kid(prow *p, prow *kid)
 {
+    OMXC_PRE(p && kid && p != kid);
     if (p->nk == p->ck) {
         int ck = p->ck ? p->ck * 2 : 8;
         prow **nk = realloc(p->k, (size_t)ck * sizeof *nk);
@@ -2391,6 +2506,7 @@ static int prow_kid(prow *p, prow *kid)
         p->k = nk; p->ck = ck;
     }
     p->k[p->nk++] = kid;
+    OMXC_POST(p->nk <= p->ck && p->k[p->nk - 1] == kid);
     return 0;
 }
 
@@ -2401,20 +2517,28 @@ typedef struct { prow *tab[2]; int ntab; prow *kids; } pscope;
 enum { NWORDCOLS = sizeof PQDB_WORD_COLUMNS / sizeof PQDB_WORD_COLUMNS[0] };
 typedef struct { const wdomains *ds; pqdb_error *err; item_set *sets; char done[NWORDCOLS]; } pemit;
 
-/* Post: the index of tbl.col in PQDB_WORD_COLUMNS, or -1 when it is no word column. */
+/** The word column of a table's column.
+ * PRE: tbl and col names.
+ * POST: the index of tbl.col in PQDB_WORD_COLUMNS, or -1 when it is no word column. */
 static int word_col(const char *tbl, const char *col)
 {
-    for (int c = 0; c < NWORDCOLS; c++)
+    int at = -1;
+    OMXC_PRE(tbl && col);
+    for (int c = 0; c < NWORDCOLS && at < 0; c++)
         if (strcmp(PQDB_WORD_COLUMNS[c].tbl, tbl) == 0 && strcmp(PQDB_WORD_COLUMNS[c].col, col) == 0)
-            return c;
-    return -1;
+            at = c;
+    OMXC_POST(at >= -1 && at < NWORDCOLS);
+    return at;
 }
 
-/* Pre: c a word column. Post: S_OK and *ok whether word is one of its items' (or an adapter code it takes); names the
- * items in desc when not. The column's items are resolved once per write. */
+/** Whether a word is one of a word column's items. The column's items are resolved once per write.
+ * PRE: c a word column (0 <= c < NWORDCOLS); word and ok given; desc NULL or dn bytes, dn >= 1.
+ * POST: S_OK, *ok whether word is one of its items' (or an adapter code it takes), the items named in desc when not;
+ * or the column's refusal. */
 static int word_ok(pemit *e, int c, const char *word, int *ok, char *desc, size_t dn)
 {
     int st;
+    OMXC_PRE(e && c >= 0 && c < NWORDCOLS && word && ok && (!desc || dn >= 1));
     if (!e->done[c]) {
         if ((st = column_items(e->ds, PQDB_WORD_COLUMNS[c].tbl, PQDB_WORD_COLUMNS[c].col, &e->sets[c], e->err)) != S_OK)
             return st;
@@ -2423,60 +2547,97 @@ static int word_ok(pemit *e, int c, const char *word, int *ok, char *desc, size_
     *ok = in_items(&e->sets[c], word, NULL) || adapter_code_ok(&e->sets[c], word);
     if (!*ok && desc)
         describe(&e->sets[c], desc, dn);
+    OMXC_POST(e->done[c] && (*ok == 0 || *ok == 1));
     return S_OK;
 }
 
-/* a refusal of the record, as the Python's Emitter.refuse words it: `record: <path>: <why>` */
+/** A refusal of the record, as the Python's Emitter.refuse words it: `record: <path>: <why>`.
+ * PRE: code a refusal status; fmt a format for the arguments.
+ * POST: code, and err (when given) holds its name and the message. */
 static int prefuse(pqdb_error *err, int code, const char *path, const char *fmt, ...)
 {
     char why[200];
     va_list ap;
+    int st;
+    OMXC_PRE(code < 0 && code >= S_LAST && fmt);
     va_start(ap, fmt);
     vsnprintf(why, sizeof why, fmt, ap);
     va_end(ap);
-    return fail(err, code, "record: %s: %s", path && *path ? path : "(root)", why);
+    st = fail(err, code, "record: %s: %s", path && *path ? path : "(root)", why);
+    OMXC_POST(st == code);
+    return st;
 }
 
+/** The path of a field under its object's path.
+ * PRE: out holds n bytes, n >= 1; key a field's name; path NULL or "" at the root.
+ * POST: out `<path>.<key>`, or key at the root, NUL-terminated inside n (truncated when longer). */
 static void subpath(char *out, size_t n, const char *path, const char *key)
 {
+    OMXC_PRE(out && n >= 1 && key);
     if (path && *path) snprintf(out, n, "%s.%s", path, key);
     else snprintf(out, n, "%s", key);
+    OMXC_POST(memchr(out, 0, n) != NULL);
 }
 
-/* Pre: the scope holds a row of table. Post: its column set, S_OK; a refusal when the map names a table the scope has not
- * (a fault of the rendering, never of the record). */
+/** Set a column of the scope's row of a table.
+ * PRE: e and s given, s holding one or two rows; table and col names.
+ * POST: S_OK and the column set in the scope's row of table; a refusal when the map names a table the scope has not (a
+ * fault of the rendering, never of the record) or out of memory. */
 static int scope_set(pemit *e, pscope *s, const char *table, const char *col, int t, long long i, double d, const char *str, size_t sl)
 {
-    for (int k = 0; k < s->ntab; k++)
+    int st = 1;   /* no status yet (a status is 0 or negative) */
+    OMXC_PRE(e && s && s->ntab >= 1 && s->ntab <= 2 && table && col);
+    for (int k = 0; k < s->ntab && st == 1; k++)
         if (strcmp(s->tab[k]->table, table) == 0)
-            return prow_set(s->tab[k], col, t, i, d, str, sl) == 0 ? S_OK : fail(e->err, S_UNREADABLE, "out of memory");
-    return fail(e->err, S_SCHEMA_REFUSED, "record: the record map writes %s.%s where no %s row is", table, col, table);
+            st = prow_set(s->tab[k], col, t, i, d, str, sl) == 0 ? S_OK : fail(e->err, S_UNREADABLE, "out of memory");
+    if (st == 1)
+        st = fail(e->err, S_SCHEMA_REFUSED, "record: the record map writes %s.%s where no %s row is", table, col, table);
+    OMXC_POST(PQDB_STATUS(st));
+    return st;
 }
 
+/** A value emitted by its node's kind (see the definition). */
 static int p_emit(pemit *e, const pq_node *n, pj *v, pscope *s, const char *path);
+/** An object emitted (see the definition). */
 static int p_obj(pemit *e, const pq_node *n, pj *v, pscope *s, const char *path);
 
-/* Post: 1 when v is a value of the leaf kind as the Python's _type_ok says (a bool is no int; an int is a real). */
+/** Whether a value is of a leaf's kind, as the Python's _type_ok says (a bool is no int; an int is a real).
+ * PRE: v a value.
+ * POST: 1 when it is, else 0. */
 static int kind_ok(int kind, const pj *v)
 {
+    int ok;
+    OMXC_PRE(v != NULL);
     switch (kind) {
-    case PQ_K_BOOL: return v->t == PJ_TRUE || v->t == PJ_FALSE;
-    case PQ_K_INT: return v->t == PJ_INT;
-    case PQ_K_REAL: return v->t == PJ_INT || v->t == PJ_REAL;
-    default: return v->t == PJ_STR;
+    case PQ_K_BOOL: ok = v->t == PJ_TRUE || v->t == PJ_FALSE; break;
+    case PQ_K_INT: ok = v->t == PJ_INT; break;
+    case PQ_K_REAL: ok = v->t == PJ_INT || v->t == PJ_REAL; break;
+    default: ok = v->t == PJ_STR; break;
     }
+    OMXC_POST(ok == 0 || ok == 1);
+    return ok;
 }
+/** The name of a leaf's kind, as a refusal says it.
+ * PRE: kind a PQ_K_* (any other is text).
+ * POST: "bool", "int", "real" or "text". */
 static const char *kind_name(int kind)
 {
-    return kind == PQ_K_BOOL ? "bool" : kind == PQ_K_INT ? "int" : kind == PQ_K_REAL ? "real" : "text";
+    const char *name;
+    OMXC_PRE(kind == PQ_K_TEXT || kind == PQ_K_INT || kind == PQ_K_REAL || kind == PQ_K_BOOL);
+    name = kind == PQ_K_BOOL ? "bool" : kind == PQ_K_INT ? "int" : kind == PQ_K_REAL ? "real" : "text";
+    OMXC_POST(name && *name);
+    return name;
 }
 
-/* Pre: n a leaf, a Present or a Sentence. Post: the value checked (type, scheme, word) and set in the scope's row; or the
- * Python's refusal of it (field-type, file-scheme-unknown, word-unknown). */
+/** A leaf emitted.
+ * PRE: n a leaf, a Present or a Sentence; v its value; e and s given.
+ * POST: S_OK and the value checked (type, scheme, word) and set in the scope's row; or the Python's refusal of it
+ * (field-type, file-scheme-unknown, word-unknown). */
 static int p_leaf(pemit *e, const pq_node *n, pj *v, pscope *s, const char *path)
 {
     char got[96], desc[1024];
     int c, ok, st;
+    OMXC_PRE(e && n && v && s && (n->type == PQ_N_LEAF || n->type == PQ_N_PRESENT || n->type == PQ_N_SENTENCE));
     if (n->type == PQ_N_SENTENCE)
         return S_OK;
     if (n->type == PQ_N_PRESENT) {
@@ -2515,20 +2676,28 @@ static int p_leaf(pemit *e, const pq_node *n, pj *v, pscope *s, const char *path
             return prefuse(e->err, S_WORD_UNKNOWN, path, "'%s' is no word of %s", v->s, desc);
     }
     switch (v->t) {
-    case PJ_TRUE: return scope_set(e, s, n->table, n->col, 1, 1, 0, NULL, 0);
-    case PJ_FALSE: return scope_set(e, s, n->table, n->col, 1, 0, 0, NULL, 0);
-    case PJ_INT: return scope_set(e, s, n->table, n->col, 1, v->i, 0, NULL, 0);
-    case PJ_REAL: return scope_set(e, s, n->table, n->col, 2, 0, v->d, NULL, 0);
-    default: return scope_set(e, s, n->table, n->col, 3, 0, 0, v->s, v->slen);
+    case PJ_TRUE: st = scope_set(e, s, n->table, n->col, 1, 1, 0, NULL, 0); break;
+    case PJ_FALSE: st = scope_set(e, s, n->table, n->col, 1, 0, 0, NULL, 0); break;
+    case PJ_INT: st = scope_set(e, s, n->table, n->col, 1, v->i, 0, NULL, 0); break;
+    case PJ_REAL: st = scope_set(e, s, n->table, n->col, 2, 0, v->d, NULL, 0); break;
+    default: st = scope_set(e, s, n->table, n->col, 3, 0, 0, v->s, v->slen); break;
     }
+    OMXC_POST(PQDB_STATUS(st));
+    return st;
 }
 
-/* a row of an array (or the one row of a single array): its constant, its ord, its item; appended to the scope's kids */
+/** A row of an array (or the one row of a single array): its constant, its ord, its item.
+ * PRE: n an array node; el its element; s a scope with a row for kids.
+ * POST: S_OK and the row appended to the scope's kids; or the refusal of the row (nothing appended). */
 static int p_row(pemit *e, const pq_node *n, pj *el, pscope *s, const char *path, int ord, int with_ord)
 {
-    prow *r = prow_new(n->table);
-    pscope child = { { r }, 1, r };
-    int st = S_OK;
+    prow *r;
+    pscope child;
+    int st = S_OK, before;
+    OMXC_PRE(e && n && n->type == PQ_N_ARR && el && s && s->kids);
+    before = s->kids->nk;
+    r = prow_new(n->table);
+    child = (pscope){ { r }, 1, r };
     if (!r || (n->const_col && prow_set(r, n->const_col, n->const_is_int ? 1 : 3, n->const_int, 0, n->const_text,
                                          n->const_text ? strlen(n->const_text) : 0) != 0) ||
         (with_ord && prow_set(r, "ord", 1, ord, 0, NULL, 0) != 0)) {
@@ -2544,15 +2713,20 @@ static int p_row(pemit *e, const pq_node *n, pj *el, pscope *s, const char *path
         st = fail(e->err, S_UNREADABLE, "out of memory");
     if (st != S_OK && (s->kids->nk == 0 || s->kids->k[s->kids->nk - 1] != r))
         prow_free(r);
+    OMXC_POST(st == S_OK ? s->kids->nk == before + 1 && s->kids->k[before] == r
+                         : PQDB_STATUS(st) && s->kids->nk == before);
     return st;
 }
 
-/* Pre: n an array node. Post: the Python's arr()/one(): the flag set, the rows appended to the scope's kids in order;
- * or field-type, array-empty, or a row's refusal. */
+/** An array emitted (the Python's arr()/one()).
+ * PRE: n an array node; v its value; e and s given.
+ * POST: S_OK, the flag set and the rows appended to the scope's kids in order; or field-type, array-empty, or a row's
+ * refusal. */
 static int p_arr(pemit *e, const pq_node *n, pj *v, pscope *s, const char *path)
 {
     char p[512];
     int st;
+    OMXC_PRE(e && n && n->type == PQ_N_ARR && v && s);
     if (n->single)
         return p_row(e, n, v, s, path, 0, 0);   /* the Python's one(): its item's object refuses anything else */
     if (v->t != PJ_ARR)
@@ -2566,15 +2740,19 @@ static int p_arr(pemit *e, const pq_node *n, pj *v, pscope *s, const char *path)
         if ((st = p_row(e, n, v->v[i], s, p, (int)i, n->ord)) != S_OK)
             return st;
     }
+    OMXC_POST(v->t == PJ_ARR);
     return S_OK;
 }
 
-/* Pre: n a map node. Post: the Python's map(): a named value emitted into the scope, every other name a row of the map's
- * table appended to the scope's kids in the document's order; or field-type, empty-object, word-unknown. */
+/** A map emitted (the Python's map()).
+ * PRE: n a map node; v its value; e and s given.
+ * POST: S_OK, a named value emitted into the scope, every other name a row of the map's table appended to the scope's
+ * kids in the document's order; or field-type, empty-object, word-unknown. */
 static int p_map(pemit *e, const pq_node *n, pj *v, pscope *s, const char *path)
 {
     char p[512], desc[1024];
     int st, ok, c;
+    OMXC_PRE(e && n && n->type == PQ_N_MAP && v && s && s->kids);
     if (v->t != PJ_OBJ)
         return prefuse(e->err, S_FIELD_TYPE, path, "expected an object");
     if (v->n == 0 && !n->always && !n->flag_table)
@@ -2639,15 +2817,20 @@ static int p_map(pemit *e, const pq_node *n, pj *v, pscope *s, const char *path)
             return st;
         }
     }
+    OMXC_POST(v->t == PJ_OBJ);
     return S_OK;
 }
 
-/* Pre: n an object node. Post: the Python's obj(): a key no field names refused first (field-unmapped), then every field
- * in the node's order emitted, an absent required one refused (field-absent), an absent flagged map's flag set to 0. */
+/** An object emitted (the Python's obj()).
+ * PRE: n an object node; v its value; e and s given.
+ * POST: S_OK: no key outside the node's fields, every field in the node's order emitted, an absent flagged map's flag set
+ * to 0; or a refusal: a key no field names first (field-unmapped), then an absent required field (field-absent), or a
+ * field's own. */
 static int p_obj(pemit *e, const pq_node *n, pj *v, pscope *s, const char *path)
 {
     char p[512];
     int st;
+    OMXC_PRE(e && n && n->type == PQ_N_OBJ && v && s);
     if (v->t != PJ_OBJ)
         return prefuse(e->err, S_FIELD_TYPE, path, "expected an object");
     if (v->n == 0)
@@ -2674,33 +2857,48 @@ static int p_obj(pemit *e, const pq_node *n, pj *v, pscope *s, const char *path)
         if (f->type == PQ_N_MAP && f->flag_table && (st = scope_set(e, s, f->flag_table, f->flag_col, 1, 0, 0, NULL, 0)) != S_OK)
             return st;
     }
+    OMXC_POST(v->t == PJ_OBJ && v->n > 0);
     return S_OK;
 }
 
-/* Post: v emitted by its node's kind (the Python's Emitter.emit). */
+/** A value emitted by its node's kind (the Python's Emitter.emit).
+ * PRE: n a node of PQ_RECORD; v its value; e and s given.
+ * POST: what p_obj, p_arr, p_map or p_leaf answers for it: S_OK or a refusal. */
 static int p_emit(pemit *e, const pq_node *n, pj *v, pscope *s, const char *path)
 {
+    int st;
+    OMXC_PRE(e && n && v && s && n->type >= PQ_N_OBJ && n->type <= PQ_N_SENTENCE);
     switch (n->type) {
-    case PQ_N_OBJ: return p_obj(e, n, v, s, path);
-    case PQ_N_ARR: return p_arr(e, n, v, s, path);
-    case PQ_N_MAP: return p_map(e, n, v, s, path);
-    default: return p_leaf(e, n, v, s, path);
+    case PQ_N_OBJ: st = p_obj(e, n, v, s, path); break;
+    case PQ_N_ARR: st = p_arr(e, n, v, s, path); break;
+    case PQ_N_MAP: st = p_map(e, n, v, s, path); break;
+    default: st = p_leaf(e, n, v, s, path); break;
     }
+    OMXC_POST(PQDB_STATUS(st));
+    return st;
 }
 
-/* Post: 1 when a and b are equal as Python compares two dict.get results (an absent key is None, as a null) */
+/** Two dict.get results compared as Python compares them (an absent key is None, as a null).
+ * PRE: none: a and b are values or NULL (absent).
+ * POST: 1 when they are equal, else 0. */
 static int pj_eq_get(const pj *a, const pj *b)
 {
     static const pj null_v = { .t = PJ_NULL };
-    return pj_equal(a ? a : &null_v, b ? b : &null_v);
+    int eq = pj_equal(a ? a : &null_v, b ? b : &null_v);
+    OMXC_POST(eq == 0 || eq == 1);
+    return eq;
 }
 
-/* The record as the base reads its file digests (section 3.9; the Python's as_pinned): an entry that holds pinDigest
- * holds its sha256 and scheme instead, and the binary's key is that entry's. Post: 0; -1 out of memory. */
+/** The record as the base reads its file digests (section 3.9; the Python's as_pinned): an entry that holds pinDigest
+ * holds its sha256 and scheme instead, and the binary's key is that entry's.
+ * PRE: rec a JSON object.
+ * POST: 0 and no entry of binary.files holds a pinDigest object; -1 out of memory. */
 static int as_pinned(pj *rec)
 {
-    pj *binary = pj_get(rec, "binary"), *files;
+    pj *binary, *files;
     int any = 0;
+    OMXC_PRE(rec && rec->t == PJ_OBJ);
+    binary = pj_get(rec, "binary");
     if (!binary || binary->t != PJ_OBJ || !(files = pj_get(binary, "files")) || files->t != PJ_ARR)
         return 0;
     for (size_t i = 0; i < files->n; i++) {
@@ -2725,15 +2923,28 @@ static int as_pinned(pj *rec)
             if (!(nul = pj_copy(pj_get(en, "sha256"))) || pj_set(binary, "sha256", nul) != 0) { pj_free(nul); return -1; }
         }
     }
+    any = 0;
+    for (size_t i = 0; i < files->n; i++) {
+        pj *pd = files->v[i]->t == PJ_OBJ ? pj_get(files->v[i], "pinDigest") : NULL;
+        any |= pd && pd->t == PJ_OBJ;
+    }
+    OMXC_POST(!any);
     return 0;
 }
 
-/* Section 3.7 (the Python's check_binary): the path relative, the list unique and ascending by path as bytes, the binary
- * one of its entries and the key that entry's SHA-256. Pre: the walk accepted binary (every field there and text). */
+/** Section 3.7 (the Python's check_binary): the path relative, the list unique and ascending by path as bytes, the
+ * binary one of its entries and the key that entry's SHA-256.
+ * PRE: the walk accepted binary: path, sha256 and files there, the path text and files an array.
+ * POST: S_OK when all of that holds; else path-absolute, files-empty, files-duplicate, files-unordered,
+ * binary-not-in-files or key-not-the-binary. */
 static int check_binary(pqdb_error *err, const pj *binary)
 {
-    const pj *path = pj_get(binary, "path"), *files = pj_get(binary, "files"), *entry = NULL;
+    const pj *path, *files, *entry = NULL;
     char p[64];
+    OMXC_PRE(binary && pj_get(binary, "path") && pj_get(binary, "path")->t == PJ_STR && pj_get(binary, "files") &&
+             pj_get(binary, "files")->t == PJ_ARR && pj_get(binary, "sha256"));
+    path = pj_get(binary, "path");
+    files = pj_get(binary, "files");
     if (path->s[0] == '/')
         return prefuse(err, S_PATH_ABSOLUTE, "binary.path", "'%s' is not relative to the item's install root", path->s);
     if (files->n == 0)
@@ -2761,28 +2972,40 @@ static int check_binary(pqdb_error *err, const pj *binary)
     if (!pj_equal(pj_get(entry, "sha256"), pj_get(binary, "sha256")))
         return prefuse(err, S_KEY_NOT_THE_BINARY, "binary.sha256", "%s is not the SHA-256 of the entry '%s' (%s)",
                        pj_get(binary, "sha256")->s, path->s, pj_get(entry, "sha256")->s);
+    OMXC_POST(entry && files->n > 0 && path->s[0] != '/');
     return S_OK;
 }
 
-/* Pre: st prepared, at a parameter of it. Post: c's value bound there (NULL, integer, real or text of its bytes). */
+/** Bind a column's value.
+ * PRE: st prepared; at one of its parameters (1 to its count); c a column, t 0 to 3.
+ * POST: SQLITE_OK and c's value bound there (NULL, integer, real or text of its bytes), or SQLite's code of the failure
+ * (never SQLITE_RANGE). */
 static int bind_col(sqlite3_stmt *st, int at, const pcol *c)
 {
+    int rc;
+    OMXC_PRE(st && c && c->t >= 0 && c->t <= 3 && at >= 1 && at <= sqlite3_bind_parameter_count(st));
     switch (c->t) {
-    case 1: return sqlite3_bind_int64(st, at, c->i);
-    case 2: return sqlite3_bind_double(st, at, c->d);
-    case 3: return sqlite3_bind_text(st, at, c->s, (int)c->sl, SQLITE_STATIC);
-    default: return sqlite3_bind_null(st, at);
+    case 1: rc = sqlite3_bind_int64(st, at, c->i); break;
+    case 2: rc = sqlite3_bind_double(st, at, c->d); break;
+    case 3: rc = sqlite3_bind_text(st, at, c->s, (int)c->sl, SQLITE_STATIC); break;
+    default: rc = sqlite3_bind_null(st, at); break;
     }
+    OMXC_POST(rc != SQLITE_RANGE);
+    return rc;
 }
 
-/* Pre: h in a write transaction. Post: one row of r's table with r's columns (in their order), *rowid its rowid; or
+/** Insert one row.
+ * PRE: h in a write transaction; table a table; c nc >= 1 columns.
+ * POST: S_OK, h still in it, one row of table with the columns (in their order), *rowid (when given) its rowid; or
  * schema-refused naming SQLite's reason. */
 static int insert_cols(sqlite3 *h, const char *table, const pcol *c, int nc, sqlite3_int64 *rowid, pqdb_error *err)
 {
     char *sql;
     sqlite3_stmt *st = NULL;
     int s = S_OK;
-    size_t at = 0, cap = 64 + strlen(table);
+    size_t at = 0, cap;
+    OMXC_PRE(IN_WRITE_TXN(h) && table && c && nc >= 1);
+    cap = 64 + strlen(table);
     for (int i = 0; i < nc; i++) cap += strlen(c[i].col) + 8;
     if (!(sql = malloc(cap)))
         return fail(err, S_UNREADABLE, "out of memory");
@@ -2802,26 +3025,37 @@ static int insert_cols(sqlite3 *h, const char *table, const pcol *c, int nc, sql
         *rowid = sqlite3_last_insert_rowid(h);
     sqlite3_finalize(st);
     free(sql);
+    OMXC_POST(PQDB_STATUS(s) && (s != S_OK || ((!rowid || *rowid > 0) && IN_WRITE_TXN(h))));
     return s;
 }
 
 /* the values a row's links read from the rows above it (the Python's `parent` dict): present or not, and the value */
 typedef struct { int has[4]; long long v[4]; } plinks;   /* record_id, ord, history_ord, reason_id */
-/* Post: the slot of plinks a link's source reads, or -1 for a source no row above gives. */
+/** The slot of plinks a link's source reads.
+ * PRE: source a link's source name.
+ * POST: 0 record_id, 1 ord, 2 history_ord, 3 reason_id; -1 for a source no row above gives. */
 static int link_slot(const char *source)
 {
-    return !strcmp(source, "record_id") ? 0 : !strcmp(source, "ord") ? 1 : !strcmp(source, "history_ord") ? 2
+    int slot;
+    OMXC_PRE(source != NULL);
+    slot = !strcmp(source, "record_id") ? 0 : !strcmp(source, "ord") ? 1 : !strcmp(source, "history_ord") ? 2
          : !strcmp(source, "reason_id") ? 3 : -1;
+    OMXC_POST(slot >= -1 && slot <= 3);
+    return slot;
 }
 
-/* Pre: h in a write transaction; parent the links of the row above. Post: r and its kids inserted depth first (the
- * Python's _insert_tree). */
+/** A row and its kids inserted depth first (the Python's _insert_tree).
+ * PRE: h in a write transaction; r a row with its link node; parent the links of the row above.
+ * POST: S_OK, h still in it, r and every kid inserted, each kid after its parent, with the links it reads; or a refusal
+ * (schema-refused, out of memory). */
 static int insert_tree(sqlite3 *h, prow *r, const plinks *parent, pqdb_error *err)
 {
-    plinks me = *parent;
+    plinks me;
     sqlite3_int64 rowid = 0;
     const pcol *ord;
     int st;
+    OMXC_PRE(IN_WRITE_TXN(h) && r && r->link && parent);
+    me = *parent;
     for (int k = 0; k < r->link->nby; k++) {
         int slot = link_slot(r->link->by[k].source);
         if (slot < 0 || !parent->has[slot])
@@ -2841,23 +3075,31 @@ static int insert_tree(sqlite3 *h, prow *r, const plinks *parent, pqdb_error *er
     for (int i = 0; i < r->nk; i++)
         if ((st = insert_tree(h, r->k[i], &me, err)) != S_OK)
             return st;
+    OMXC_POST(rowid > 0 && IN_WRITE_TXN(h));
     return S_OK;
 }
 
 typedef struct { const wdomains *ds; prow *rec, *plugin; const char *offer, *host_class, *name; } put_job;
 
-/* Pre: h in a write transaction. Post: the Python's _write: the word check rows; the plugin's figure-less records gone;
- * the plugin row found or inserted; the layer's record of the key replaced by this one and its tree; one claim per cell. */
+/** The rows of a record with figures (the Python's _write).
+ * PRE: h in a write transaction; ctx a put_job whose plugin row holds format, uri and sha256.
+ * POST: S_OK, h still in it: the word check rows; the plugin's figure-less records gone; the plugin row found or
+ * inserted; the layer's record of the key replaced by this one and its tree; one claim per cell. Or a refusal. */
 static int put_write(sqlite3 *h, const char *path, void *ctx, pqdb_error *err)
 {
     const put_job *j = ctx;
-    const pcol *fmt = prow_get(j->plugin, "format"), *uri = prow_get(j->plugin, "uri"), *sha = prow_get(j->plugin, "sha256");
+    const pcol *fmt, *uri, *sha;
     sqlite3_stmt *st = NULL;
     sqlite3_int64 pid = 0, rid = 0;
     plinks top = { { 1, 0, 0, 0 }, { 0, 0, 0, 0 } };
     int s, have = 0;
     pcol *rc = NULL;
     int nrc;
+    OMXC_PRE(IN_WRITE_TXN(h) && j && j->rec && j->plugin && j->offer && j->host_class && j->name &&
+             prow_get(j->plugin, "format") && prow_get(j->plugin, "uri") && prow_get(j->plugin, "sha256"));
+    fmt = prow_get(j->plugin, "format");
+    uri = prow_get(j->plugin, "uri");
+    sha = prow_get(j->plugin, "sha256");
     if ((s = write_words(h, path, j->ds, err)) != S_OK)
         return s;
     if (sqlite3_prepare_v2(h, "DELETE FROM no_figures WHERE format = ? AND uri = ?", -1, &st, NULL) != SQLITE_OK)
@@ -2920,6 +3162,7 @@ static int put_write(sqlite3 *h, const char *path, void *ctx, pqdb_error *err)
         sqlite3_reset(st);
     }
     sqlite3_finalize(st);
+    OMXC_POST(pid > 0 && rid > 0 && IN_WRITE_TXN(h));
     return S_OK;
 refused:
     s = fail(err, S_SCHEMA_REFUSED, "record: %s", sqlite3_errmsg(h));
@@ -2927,7 +3170,8 @@ refused:
     return s;
 }
 
-/* Pre/Post: pqdb.h. The order of the checks is the Python put's, so a record both refuse is refused under one name. */
+/* Pre/Post: pqdb.h (PRE and POST there). The order of the checks is the Python put's, so a record both refuse is refused
+ * under one name. */
 int pqdb_put(pqdb_scope scope, const pqdb_place *place, const char *offer, const char *host_class, const char *record,
              size_t len, pqdb_error *err)
 {
@@ -2938,6 +3182,8 @@ int pqdb_put(pqdb_scope scope, const pqdb_place *place, const char *offer, const
     pj *doc = NULL;
     const char *names[2] = { "offer", "host_class" }, *words[2] = { offer, host_class };
     int st, ok;
+    OMXC_PRE((scope == PQDB_SCOPE_USER || scope == PQDB_SCOPE_SYSTEM || (place && place->layer)) &&
+             (record || len == 0));
     if ((st = layer_of(scope, place, file, sizeof file, err)) != S_OK)
         return st;
     if ((st = wdomains_open(place ? place->contract_dir : NULL, &ds, err)) != S_OK)
@@ -2991,5 +3237,6 @@ out:
     pj_free(doc);
     free(e.sets);
     wdomains_close(&ds);
+    OMXC_POST(PQDB_STATUS(st) && ds.n == 0);
     return st;
 }

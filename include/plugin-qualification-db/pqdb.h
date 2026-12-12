@@ -159,12 +159,13 @@ int  pqdb_changed(const pqdb *db);
    NULL (or a NULL field) is the production place. Production callers pass NULL. */
 typedef struct { const char *layer, *contract_dir; } pqdb_place;
 
-/* A quick check that ran and ended with no figures (section 6.0): the plugin (format, the CLAP id or the LV2 URI), the
+/** A quick check that ran and ended with no figures (section 6.0): the plugin (format, the CLAP id or the LV2 URI), the
    host profile, the reason (a word of QUALIFICATION_NO_FIGURES_REASONS), the time it ended (`at`, ISO 8601 UTC) and the
    `n` files it was about, `path[i]` and `sha256[i]` (file/1) in byte order of the path. It replaces the plugin's earlier
    one of that host.
-   Pre: the words are the installed domains'; n >= 1; the paths in byte order.
-   Post: 0 and the record in the layer; or a refusal, nothing written: qualification-db.no-figures-reason (no reason, or
+   PRE: scope a pqdb_scope (or place->layer given); path and sha256 given when n >= 1 (checked). A word outside the
+   installed domains, n < 1 or paths out of byte order are refusals, below, not a broken PRE.
+   POST: 0 and the record in the layer; or a refusal, nothing written: qualification-db.no-figures-reason (no reason, or
    no word of the reasons), qualification-db.word-unknown (format, host), qualification-db.files-empty,
    qualification-db.files-unordered, qualification-db.field-type, qualification-db.schema-refused (the DDL refused a
    value), qualification-db.not-a-store, qualification-db.not-a-user-layer, qualification-db.schema-other, or the
@@ -173,13 +174,14 @@ int  pqdb_put_no_figures(pqdb_scope scope, const pqdb_place *place, const char *
                          const char *reason, const char *at, int n, const char *const *path, const char *const *sha256,
                          pqdb_error *err);
 
-/* One record with figures (section 6.1; the Python writer's put): `record` holds `len` bytes of a qualification record
+/** One record with figures (section 6.1; the Python writer's put): `record` holds `len` bytes of a qualification record
    (plugin-qualify.qualification-record/1, JSON), `offer` and `host_class` the key's other words. The layer's record of
    the same shadow key (sha256, format, uri, offer, host class) is replaced whole, the plugin's records with no figures
    go (section 6.0), and one claim is made per measured cell. The record is named by its probe file's name without
    `.<offer>.probe.json`.
-   Pre: the words are the installed domains'; the record a JSON object as section 3.5 describes it.
-   Post: 0 and the record in the layer, the same rows plugin-qualification-db-write puts for the same input
+   PRE: scope a pqdb_scope (or place->layer given); record given when len > 0 (checked). A word outside the installed
+   domains, or a record that is not a JSON object as section 3.5 describes it, is a refusal, below, not a broken PRE.
+   POST: 0 and the record in the layer, the same rows plugin-qualification-db-write puts for the same input
    (test/test_writer_parity.sh); or a refusal, nothing written, by the Python's names: qualification-db.file-unreadable
    (not JSON), .field-type, .field-unmapped, .field-absent, .empty-object, .array-empty, .word-unknown,
    .file-scheme-unknown, .path-absolute, .files-empty, .files-duplicate, .files-unordered, .binary-not-in-files,
@@ -188,11 +190,13 @@ int  pqdb_put_no_figures(pqdb_scope scope, const pqdb_place *place, const char *
 int  pqdb_put(pqdb_scope scope, const pqdb_place *place, const char *offer, const char *host_class, const char *record,
               size_t len, pqdb_error *err);
 
-/* The layer's record of a shadow key (sha256, format, uri, offer, host class), and its plugin row when no record of it
+/** The layer's record of a shadow key (sha256, format, uri, offer, host class), and its plugin row when no record of it
    is left. A key the layer does not hold, and a layer that is not there, are no error and change nothing; the base is
    never touched.
-   Pre: sha256 64 lower-case hex digits. Post: 0; or a refusal (qualification-db.field-type, and the open's), nothing
-   changed. Added at 0.1.15; the soname is kept. */
+   PRE: scope a pqdb_scope (or place->layer given) (checked). A sha256 that is not 64 lower-case hex digits, or a
+   missing key field, is a refusal, below, not a broken PRE.
+   POST: 0; or a refusal (qualification-db.field-type, and the open's), nothing changed. Added at 0.1.15; the soname is
+   kept. */
 int  pqdb_delete(pqdb_scope scope, const pqdb_place *place, const char *sha256, const char *format, const char *uri,
                  const char *offer, const char *host_class, pqdb_error *err);
 

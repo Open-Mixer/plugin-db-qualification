@@ -23,6 +23,9 @@ SQLITE_CFLAGS ?= $(shell pkg-config --cflags sqlite3)
 SQLITE_LIBS   ?= $(shell pkg-config --libs sqlite3)
 DOMAIN_CFLAGS ?= $(shell pkg-config --cflags libomx-domain)
 DOMAIN_LIBS   ?= $(shell pkg-config --libs libomx-domain)
+# <omxcontract/omx_check.h>: OMXC_PRE and OMXC_POST, the checked conditions of every touched function (omx-contract's
+# -devel, 0.28.0 or later; docs/contract-ratchet.md there)
+OMXC_CFLAGS   ?= $(shell pkg-config --cflags omx-contract)
 # <plugin-db/pin.h>: the digest of a file, which the migration from 3 to 4 rehashes installed files with (spec 3.8)
 PIN_CFLAGS    ?= $(shell pkg-config --cflags plugin-db)
 PIN_LIBS      ?= $(shell pkg-config --libs libcrypto)
@@ -62,12 +65,12 @@ $(BUILD)/pqdb_words.h: schema/word-columns.tsv | $(BUILD)
 # only pqdb_* is exported: src/pqdb.map names it and hides the rest
 $(BUILD)/$(SONAME): src/pqdb.c src/pqdb_record.c src/pqdb_record.h src/pqdb_json.c src/pqdb_json.h src/pqdb_record_map.h src/pqdb.map \
   include/plugin-qualification-db/pqdb.h $(BUILD)/pqdb_sql.h $(BUILD)/pqdb_words.h | $(BUILD)
-	$(CC) $(WARN) $(CFLAGS) $(CPPFLAGS) -fPIC $(INC) -I$(BUILD) $(PIN_CFLAGS) $(SQLITE_CFLAGS) $(DOMAIN_CFLAGS) -shared \
+	$(CC) $(WARN) $(CFLAGS) $(CPPFLAGS) -fPIC $(INC) -I$(BUILD) $(PIN_CFLAGS) $(SQLITE_CFLAGS) $(DOMAIN_CFLAGS) $(OMXC_CFLAGS) -shared \
 	  -Wl,-soname,$(SONAME) -Wl,--version-script=src/pqdb.map $(LDFLAGS) src/pqdb.c src/pqdb_record.c src/pqdb_json.c -o $@ $(SQLITE_LIBS) $(DOMAIN_LIBS) $(PIN_LIBS)
 	ln -sf $(SONAME) $(BUILD)/libplugin-qualification-db.so
 
 $(BUILD)/plugin-qualification-db: src/plugin-qualification-db.c $(BUILD)/$(SONAME)
-	$(CC) $(WARN) $(CFLAGS) $(CPPFLAGS) $(INC) $(LDFLAGS) src/plugin-qualification-db.c -o $@ \
+	$(CC) $(WARN) $(CFLAGS) $(CPPFLAGS) $(INC) $(OMXC_CFLAGS) $(LDFLAGS) src/plugin-qualification-db.c -o $@ \
 	  -L$(BUILD) -lplugin-qualification-db -Wl,-rpath,'$$ORIGIN'
 
 # the .pc is made from the template at install time, with that install's own PREFIX, LIBDIR and DATADIR: no copy

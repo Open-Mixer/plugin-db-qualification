@@ -36,6 +36,8 @@ BuildRequires: python3
 BuildRequires: gcc make pkgconfig binutils
 BuildRequires: sqlite-devel >= 3.37.0
 BuildRequires: libomx-domain-devel >= 0.26.0
+# <omxcontract/omx_check.h> (OMXC_PRE, OMXC_POST): reaches a release at 0.28.0
+BuildRequires: omx-contract-devel >= 0.28.0
 # <plugin-db/pin.h>: the rehash of a user layer from 3 to 4 (spec section 3.8)
 BuildRequires: plugin-db-devel
 BuildRequires: pkgconfig(libcrypto)

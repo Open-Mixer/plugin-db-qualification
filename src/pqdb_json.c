@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #include "pqdb_json.h"
 
+#include <omxcontract/omx_check.h>   /* OMXC_PRE, OMXC_POST: the checked conditions (omx-contract >= 0.28.0) */
 #include <errno.h>
 #include <locale.h>
 #include <math.h>
@@ -15,30 +16,48 @@
 
 typedef struct { const char *p, *end, *start; char *why; size_t why_n; int depth; } rd;
 
+/** A refusal of the reader.
+ * PRE: r a reader; what its reason.
+ * POST: -1, and r->why (when asked for) `<what> at byte <n>`. */
 static int bad(rd *r, const char *what)
 {
+    OMXC_PRE(r && what);
     if (r->why && r->why_n)
         snprintf(r->why, r->why_n, "%s at byte %ld", what, (long)(r->p - r->start));
+    OMXC_POST(!r->why || !r->why_n || r->why[0] != 0);
     return -1;
 }
 
+/** Skip white space.
+ * PRE: r a reader, r->p inside its text (r->p <= r->end).
+ * POST: r->p at the end or at a byte that is no JSON white space. */
 static void ws(rd *r)
 {
+    OMXC_PRE(r && r->p <= r->end);
     while (r->p < r->end && (*r->p == ' ' || *r->p == '\t' || *r->p == '\n' || *r->p == '\r'))
         r->p++;
+    OMXC_POST(r->p == r->end || (*r->p != ' ' && *r->p != '\t' && *r->p != '\n' && *r->p != '\r'));
 }
 
+/** A new value.
+ * PRE: t a PJ_* kind.
+ * POST: an empty value of kind t (no string, no item), or NULL out of memory. */
 static pj *mk(int t)
 {
-    pj *v = calloc(1, sizeof *v);
+    pj *v;
+    OMXC_PRE(t >= PJ_NULL && t <= PJ_OBJ);
+    v = calloc(1, sizeof *v);
     if (v) v->t = t;
+    OMXC_POST(!v || (v->t == t && v->n == 0 && !v->s));
     return v;
 }
 
+/* PRE and POST: pqdb_json.h. */
 void pj_free(pj *v)
 {
     if (!v)
         return;
+    OMXC_PRE(v->n <= v->cap);
     for (size_t k = 0; k < v->n; k++) {
         pj_free(v->v[k]);
         if (v->keys) free(v->keys[k]);
@@ -49,9 +68,12 @@ void pj_free(pj *v)
     free(v);
 }
 
-/* Pre: o an array or an object, key NULL for an array. Post: v appended (the key copied), 0; -1 out of memory. */
+/** Append a value.
+ * PRE: o an array or an object; key (klen bytes) given for an object, NULL for an array; v a value.
+ * POST: 0 and v appended (the key copied); -1 out of memory (v not taken). */
 static int push(pj *o, const char *key, size_t klen, pj *v)
 {
+    OMXC_PRE(o && (o->t == PJ_ARR || (o->t == PJ_OBJ && key)) && v);
     if (o->n == o->cap) {
         size_t cap = o->cap ? o->cap * 2 : 8;
         pj **nv = realloc(o->v, cap * sizeof *nv);
@@ -72,11 +94,18 @@ static int push(pj *o, const char *key, size_t klen, pj *v)
         o->keys[o->n] = k;
     }
     o->v[o->n++] = v;
+    OMXC_POST(o->n <= o->cap && o->v[o->n - 1] == v);
     return 0;
 }
 
+/** Write a code point as UTF-8.
+ * PRE: out has room for 4 bytes at *at; cp a code point (at most 0x10FFFF).
+ * POST: its 1 to 4 bytes at out + *at, *at past them. */
 static void put_utf8(char *out, size_t *at, unsigned long cp)
 {
+    size_t was;
+    OMXC_PRE(out && at && cp <= 0x10FFFF);
+    was = *at;
     if (cp < 0x80) out[(*at)++] = (char)cp;
     else if (cp < 0x800) { out[(*at)++] = (char)(0xC0 | (cp >> 6)); out[(*at)++] = (char)(0x80 | (cp & 0x3F)); }
     else if (cp < 0x10000) {
@@ -86,11 +115,16 @@ static void put_utf8(char *out, size_t *at, unsigned long cp)
         out[(*at)++] = (char)(0xF0 | (cp >> 18)); out[(*at)++] = (char)(0x80 | ((cp >> 12) & 0x3F));
         out[(*at)++] = (char)(0x80 | ((cp >> 6) & 0x3F)); out[(*at)++] = (char)(0x80 | (cp & 0x3F));
     }
+    OMXC_POST(*at > was && *at - was <= 4);
 }
 
+/** Four hex digits.
+ * PRE: p holds 4 bytes; out given.
+ * POST: 0 and *out their value (at most 0xFFFF); -1 when one is no hex digit, *out unchanged. */
 static int hex4(const char *p, unsigned long *out)
 {
     unsigned long v = 0;
+    OMXC_PRE(p && out);
     for (int k = 0; k < 4; k++) {
         char c = p[k];
         v <<= 4;
@@ -100,15 +134,21 @@ static int hex4(const char *p, unsigned long *out)
         else return -1;
     }
     *out = v;
+    OMXC_POST(*out <= 0xFFFF);
     return 0;
 }
 
-/* Pre: *r->p == '"'. Post: the string's UTF-8 in *out (malloc'd), its length in *len, r->p past the closing quote. */
+/** A string.
+ * PRE: r a reader at a '"'; out and len given.
+ * POST: 0, the string's UTF-8 in *out (malloc'd, NUL-terminated), its length in *len, r->p past the closing quote; or
+ * -1 (bad). */
 static int str(rd *r, char **out, size_t *len)
 {
-    const char *q = ++r->p;
+    const char *q;
     size_t at = 0;
     char *b;
+    OMXC_PRE(r && r->p < r->end && *r->p == '"' && out && len);
+    q = ++r->p;
     while (q < r->end && *q != '"') {   /* a bound: the decoded text is never longer than the escaped one */
         if (*q == '\\') q++;
         q++;
@@ -157,17 +197,23 @@ static int str(rd *r, char **out, size_t *len)
     b[at] = 0;
     *out = b;
     *len = at;
+    OMXC_POST(*out && (*out)[*len] == 0 && r->p[-1] == '"');
     return 0;
 }
 
 static locale_t c_loc;
 
+/** A number (and Infinity, -Infinity).
+ * PRE: r a reader inside its text; out given.
+ * POST: 0, *out a PJ_INT (it fits 64 bits) or a PJ_REAL, r->p past the number; or -1 (bad). */
 static int num(rd *r, pj **out)
 {
-    const char *s = r->p, *q = s;
+    const char *s, *q;
     int real = 0;
     char tmp[400];
     pj *v;
+    OMXC_PRE(r && r->p < r->end && out);
+    s = q = r->p;
     if (q < r->end && *q == '-') q++;
     if (r->end - q >= 8 && strncmp(q, "Infinity", 8) == 0) {
         r->p = q + 8;
@@ -207,14 +253,21 @@ static int num(rd *r, pj **out)
         if (errno == ERANGE) { free(v); return bad(r, "an integer outside 64 bits"); }
     }
     *out = v;
+    OMXC_POST((v->t == PJ_INT || v->t == PJ_REAL) && r->p > s);
     return 0;
 }
 
+/** A value (see the definition). */
 static int value(rd *r, pj **out);
 
+/** An object.
+ * PRE: r a reader at a '{'; out given.
+ * POST: 0, *out a PJ_OBJ, r->p past its '}'; or -1 (bad), nothing allocated left. */
 static int obj(rd *r, pj **out)
 {
-    pj *o = mk(PJ_OBJ);
+    pj *o;
+    OMXC_PRE(r && r->p < r->end && *r->p == '{' && out);
+    o = mk(PJ_OBJ);
     if (!o) return bad(r, "out of memory");
     r->p++;
     ws(r);
@@ -242,12 +295,18 @@ static int obj(rd *r, pj **out)
         return bad(r, "Expecting ',' delimiter");
     }
     *out = o;
+    OMXC_POST(o->t == PJ_OBJ && r->p[-1] == '}');
     return 0;
 }
 
+/** An array.
+ * PRE: r a reader at a '['; out given.
+ * POST: 0, *out a PJ_ARR, r->p past its ']'; or -1 (bad), nothing allocated left. */
 static int arr(rd *r, pj **out)
 {
-    pj *a = mk(PJ_ARR);
+    pj *a;
+    OMXC_PRE(r && r->p < r->end && *r->p == '[' && out);
+    a = mk(PJ_ARR);
     if (!a) return bad(r, "out of memory");
     r->p++;
     ws(r);
@@ -263,26 +322,39 @@ static int arr(rd *r, pj **out)
         return bad(r, "Expecting ',' delimiter");
     }
     *out = a;
+    OMXC_POST(a->t == PJ_ARR && r->p[-1] == ']');
     return 0;
 }
 
+/** A literal: true, false, null or NaN.
+ * PRE: r a reader; w the literal's text; t its kind; out given.
+ * POST: 0, *out a value of kind t (NaN for PJ_REAL), r->p past the text; or -1 (bad). */
 static int lit(rd *r, const char *w, int t, pj **out)
 {
-    size_t l = strlen(w);
+    size_t l;
+    OMXC_PRE(r && w && *w && out && (t == PJ_TRUE || t == PJ_FALSE || t == PJ_NULL || t == PJ_REAL));
+    l = strlen(w);
     if ((size_t)(r->end - r->p) < l || strncmp(r->p, w, l) != 0)
         return bad(r, "Expecting value");
     r->p += l;
     if (!(*out = mk(t))) return bad(r, "out of memory");
     if (t == PJ_REAL) (*out)->d = NAN;
+    OMXC_POST((*out)->t == t);
     return 0;
 }
 
+/** A value, at most DEPTH_MAX deep.
+ * PRE: r a reader, r->depth 0 to DEPTH_MAX; out given.
+ * POST: 0 and *out the value, r->p past it; or -1 (bad). r->depth as it was. */
 static int value(rd *r, pj **out)
 {
-    int st;
+    int st, depth;
+    OMXC_PRE(r && out && r->depth >= 0 && r->depth <= DEPTH_MAX);
+    depth = r->depth;
     ws(r);
     if (r->p >= r->end) return bad(r, "Expecting value");
-    if (++r->depth > DEPTH_MAX) return bad(r, "nested too deep");
+    if (r->depth + 1 > DEPTH_MAX) return bad(r, "nested too deep");
+    r->depth++;
     switch (*r->p) {
     case '{': st = obj(r, out); break;
     case '[': st = arr(r, out); break;
@@ -300,13 +372,16 @@ static int value(rd *r, pj **out)
     default: st = num(r, out); break;
     }
     r->depth--;
+    OMXC_POST(r->depth == depth && (st != 0 || *out));
     return st;
 }
 
+/* PRE and POST: pqdb_json.h. */
 int pj_parse(const char *text, size_t len, pj **out, char *why, size_t why_n)
 {
     rd r = { text, text + len, text, why, why_n, 0 };
     pj *v = NULL;
+    OMXC_PRE(out != NULL);
     *out = NULL;
     if (!text) { if (why && why_n) snprintf(why, why_n, "no text"); return -1; }
     if (value(&r, &v) != 0)
@@ -314,26 +389,38 @@ int pj_parse(const char *text, size_t len, pj **out, char *why, size_t why_n)
     ws(&r);
     if (r.p != r.end) { pj_free(v); return bad(&r, "Extra data"); }
     *out = v;
+    OMXC_POST(*out && r.p == r.end);
     return 0;
 }
 
+/* PRE and POST: pqdb_json.h. */
 pj *pj_get(const pj *o, const char *k)
 {
+    pj *v = NULL;
+    OMXC_PRE(k != NULL);
     if (!o || o->t != PJ_OBJ) return NULL;
-    for (size_t i = 0; i < o->n; i++)
-        if (strcmp(o->keys[i], k) == 0) return o->v[i];
-    return NULL;
+    for (size_t i = 0; i < o->n && !v; i++)
+        if (strcmp(o->keys[i], k) == 0) v = o->v[i];
+    OMXC_POST(!v || o->n > 0);
+    return v;
 }
 
+/* PRE and POST: pqdb_json.h. */
 int pj_set(pj *o, const char *k, pj *v)
 {
+    int rc;
+    OMXC_PRE(o && o->t == PJ_OBJ && k && v);
     for (size_t i = 0; i < o->n; i++)
         if (strcmp(o->keys[i], k) == 0) { pj_free(o->v[i]); o->v[i] = v; return 0; }
-    return push(o, k, strlen(k), v);
+    rc = push(o, k, strlen(k), v);
+    OMXC_POST(rc != 0 || pj_get(o, k) == v);
+    return rc;
 }
 
+/* PRE and POST: pqdb_json.h. */
 void pj_del(pj *o, const char *k)
 {
+    OMXC_PRE(o && o->t == PJ_OBJ && k);
     for (size_t i = 0; i < o->n; i++)
         if (strcmp(o->keys[i], k) == 0) {
             pj_free(o->v[i]);
@@ -341,10 +428,12 @@ void pj_del(pj *o, const char *k)
             memmove(o->v + i, o->v + i + 1, (o->n - i - 1) * sizeof *o->v);
             memmove(o->keys + i, o->keys + i + 1, (o->n - i - 1) * sizeof *o->keys);
             o->n--;
-            return;
+            break;
         }
+    OMXC_POST(pj_get(o, k) == NULL);
 }
 
+/* PRE and POST: pqdb_json.h. */
 pj *pj_copy(const pj *v)
 {
     pj *c;
@@ -363,34 +452,40 @@ pj *pj_copy(const pj *v)
             return NULL;
         }
     }
+    OMXC_POST(c->t == v->t && c->n == v->n && c->slen == v->slen);
     return c;
 }
 
+/* PRE and POST: pqdb_json.h. */
 int pj_equal(const pj *a, const pj *b)
 {
-    int an, bn;
+    int an, bn, eq;
+    OMXC_PRE(!a || (a->t >= PJ_NULL && a->t <= PJ_OBJ));
     if (!a || !b) return a == b;
     an = a->t == PJ_INT || a->t == PJ_REAL || a->t == PJ_TRUE || a->t == PJ_FALSE;
     bn = b->t == PJ_INT || b->t == PJ_REAL || b->t == PJ_TRUE || b->t == PJ_FALSE;
     if (an && bn) {   /* Python: True == 1, 1 == 1.0 */
         double x = a->t == PJ_REAL ? a->d : a->t == PJ_INT ? (double)a->i : a->t == PJ_TRUE;
         double y = b->t == PJ_REAL ? b->d : b->t == PJ_INT ? (double)b->i : b->t == PJ_TRUE;
-        if (a->t == PJ_INT && b->t == PJ_INT) return a->i == b->i;
-        return x == y;
+        eq = a->t == PJ_INT && b->t == PJ_INT ? a->i == b->i : x == y;
+    } else if (a->t != b->t) eq = 0;
+    else if (a->t == PJ_STR) eq = a->slen == b->slen && memcmp(a->s, b->s, a->slen) == 0;
+    else if (a->t == PJ_NULL) eq = 1;
+    else {
+        eq = a->n == b->n;
+        for (size_t k = 0; eq && k < a->n; k++)
+            eq = a->t == PJ_ARR ? pj_equal(a->v[k], b->v[k]) : pj_equal(a->v[k], pj_get(b, a->keys[k]));
     }
-    if (a->t != b->t) return 0;
-    if (a->t == PJ_STR) return a->slen == b->slen && memcmp(a->s, b->s, a->slen) == 0;
-    if (a->t == PJ_NULL) return 1;
-    if (a->n != b->n) return 0;
-    for (size_t k = 0; k < a->n; k++) {
-        if (a->t == PJ_ARR) { if (!pj_equal(a->v[k], b->v[k])) return 0; }
-        else if (!pj_equal(a->v[k], pj_get(b, a->keys[k]))) return 0;
-    }
-    return 1;
+    OMXC_POST(eq == 0 || eq == 1);
+    return eq;
 }
 
+/** The text of a value, from *at on.
+ * PRE: v a value; out holds n bytes, n >= 1, NUL-terminated at *at when *at < n.
+ * POST: the text appended while it fits; out NUL-terminated inside n; *at the length the text would have. */
 static void dump(const pj *v, char *out, size_t n, size_t *at)
 {
+    OMXC_PRE(v && out && n >= 1 && at);
 #define PUT(...) do { if (*at < n) *at += (size_t)snprintf(out + *at, n - *at, __VA_ARGS__); } while (0)
     switch (v->t) {
     case PJ_NULL: PUT("null"); break;
@@ -410,12 +505,16 @@ static void dump(const pj *v, char *out, size_t n, size_t *at)
         PUT("}");
     }
 #undef PUT
+    OMXC_POST(memchr(out, 0, n) != NULL);
 }
 
+/* PRE and POST: pqdb_json.h. */
 void pj_dump(const pj *v, char *out, size_t n)
 {
     size_t at = 0;
+    OMXC_PRE(out || n == 0);
     if (!n) return;
     out[0] = 0;
     if (v) dump(v, out, n, &at);
+    OMXC_POST(memchr(out, 0, n) != NULL);
 }

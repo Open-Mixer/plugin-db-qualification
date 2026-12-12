@@ -21,24 +21,39 @@ struct pj {
     pj **v;
 };
 
-/* Pre: text holds len bytes. Post: 0 and *out the document (pj_free frees it); or -1, *out NULL and why naming the
- * byte where reading stopped. Read as Python's json.loads: NaN, Infinity and -Infinity are numbers; a key given twice
- * keeps the last value in the first place; an integer is a PJ_INT when it fits 64 bits (else refused); a raw control
- * character inside a string is refused. */
+/** Read a document. Read as Python's json.loads: NaN, Infinity and -Infinity are numbers; a key given twice keeps the
+ * last value in the first place; an integer is a PJ_INT when it fits 64 bits (else refused); a raw control character
+ * inside a string is refused.
+ * PRE: out given; text holds len bytes, or is NULL (refused: "no text"); why NULL or why_n bytes.
+ * POST: 0 and *out the document (pj_free frees it); or -1, *out NULL and why naming the byte where reading stopped. */
 int pj_parse(const char *text, size_t len, pj **out, char *why, size_t why_n);
+/** Free a value and everything it holds.
+ * PRE: v NULL (a no-op) or a value of pj_parse or pj_copy, its count inside its capacity.
+ * POST: none observable: v and every value, key and string under it are freed. */
 void pj_free(pj *v);
 
-/* Pre: o a PJ_OBJ or NULL. Post: the value of key k, or NULL. */
+/** A key's value.
+ * PRE: k a key; o a PJ_OBJ, or NULL or another value (no key: NULL).
+ * POST: the value of key k, or NULL. */
 pj *pj_get(const pj *o, const char *k);
-/* Pre: o a PJ_OBJ, v owned by the caller. Post: o[k] = v (the old value freed; a new key goes last), 0; -1 out of memory
- * (v not taken). */
+/** Set a key, as a dict's item.
+ * PRE: o a PJ_OBJ; k a key; v a value owned by the caller.
+ * POST: 0 and o[k] = v (the old value freed; a new key goes last); -1 out of memory (v not taken). */
 int pj_set(pj *o, const char *k, pj *v);
-/* Pre: o a PJ_OBJ. Post: the key gone (its value freed), the others in their order. */
+/** Remove a key.
+ * PRE: o a PJ_OBJ; k a key.
+ * POST: the key gone (its value freed), the others in their order. */
 void pj_del(pj *o, const char *k);
-/* Post: a deep copy of v, or NULL out of memory. */
+/** A deep copy.
+ * PRE: none: v a value or NULL.
+ * POST: a deep copy of v (same kind, same count), or NULL for NULL and out of memory. */
 pj *pj_copy(const pj *v);
-/* Post: 1 when a and b are equal values (Python ==: 1 == 1.0, an object's order ignored), else 0. */
+/** Python's ==.
+ * PRE: none: a and b values or NULL.
+ * POST: 1 when a and b are equal values (Python ==: 1 == 1.0, an object's order ignored), else 0. */
 int pj_equal(const pj *a, const pj *b);
-/* Post: v as Python's json.dumps writes it (for a refusal's message), truncated to n. */
+/** A value as text, for a refusal's message.
+ * PRE: out holds n bytes (n 0: nothing is written); v a value or NULL ("").
+ * POST: when n >= 1, out v as Python's json.dumps writes it, NUL-terminated and truncated inside n. */
 void pj_dump(const pj *v, char *out, size_t n);
 #endif

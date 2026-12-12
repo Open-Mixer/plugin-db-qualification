@@ -24,7 +24,7 @@ SQLITE_LIBS   ?= $(shell pkg-config --libs sqlite3)
 DOMAIN_CFLAGS ?= $(shell pkg-config --cflags libomx-domain)
 DOMAIN_LIBS   ?= $(shell pkg-config --libs libomx-domain)
 # <omxcontract/omx_check.h>: OMXC_PRE and OMXC_POST, the checked conditions of every touched function (omx-contract's
-# -devel, 0.28.0 or later; docs/contract-ratchet.md there)
+# -devel, the channel's; docs/contract-ratchet.md there)
 OMXC_CFLAGS   ?= $(shell pkg-config --cflags omx-contract)
 # <plugin-db/pin.h>: the digest of a file, which the migration from 3 to 4 rehashes installed files with (spec 3.8)
 PIN_CFLAGS    ?= $(shell pkg-config --cflags plugin-db)

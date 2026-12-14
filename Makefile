@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
 #
-# The reader of the qualification store: libplugin-qualification-db.so.0, its command plugin-qualification-db and
-# plugin-qualification-db.pc (this repository's qualification store spec, sections 6 and 7). `make check` builds them
-# and runs the reader's tests against fixture stores built from schema/qualification.sql.
+# The reader and writer of the qualification store: libplugin-qualification-db.so.0, its command plugin-qualification-db
+# and plugin-qualification-db.pc (this repository's qualification store spec, sections 6, 6.1 and 7). `make check` builds
+# them, runs the reader's tests against fixture stores built from schema/qualification.sql, and the writer's tests: its
+# pre and post conditions, and the parity of the C writer with tools/qualification_db.py over a record set of each class.
 #
 # SQLITE_* and DOMAIN_* are the compile and link flags of sqlite3 (3.37.0 or later) and libomx-domain; they default
 # to what pkg-config says.
@@ -53,9 +54,10 @@ $(BUILD)/pqdb_sql.h: schema/qualification.sql $(MIGRATION) | $(BUILD)
 	  printf ';\n'; } > $@.tmp && mv $@.tmp $@
 
 # only pqdb_* is exported: src/pqdb.map names it and hides the rest
-$(BUILD)/$(SONAME): src/pqdb.c src/pqdb_record.c src/pqdb_record.h src/pqdb.map include/plugin-qualification-db/pqdb.h $(BUILD)/pqdb_sql.h | $(BUILD)
+$(BUILD)/$(SONAME): src/pqdb.c src/pqdb_record.c src/pqdb_record.h src/pqdb_write.c src/pqdb_internal.h src/pqdb.map \
+                    include/plugin-qualification-db/pqdb.h $(BUILD)/pqdb_sql.h | $(BUILD)
 	$(CC) $(WARN) $(CFLAGS) $(CPPFLAGS) -fPIC $(INC) -I$(BUILD) $(PIN_CFLAGS) $(SQLITE_CFLAGS) $(DOMAIN_CFLAGS) -shared \
-	  -Wl,-soname,$(SONAME) -Wl,--version-script=src/pqdb.map $(LDFLAGS) src/pqdb.c src/pqdb_record.c -o $@ $(SQLITE_LIBS) $(DOMAIN_LIBS) $(PIN_LIBS)
+	  -Wl,-soname,$(SONAME) -Wl,--version-script=src/pqdb.map $(LDFLAGS) src/pqdb.c src/pqdb_record.c src/pqdb_write.c -o $@ $(SQLITE_LIBS) $(DOMAIN_LIBS) $(PIN_LIBS)
 	ln -sf $(SONAME) $(BUILD)/libplugin-qualification-db.so
 
 $(BUILD)/plugin-qualification-db: src/plugin-qualification-db.c $(BUILD)/$(SONAME)
@@ -113,6 +115,8 @@ check: $(BUILD)/test_reader $(BUILD)/plugin-qualification-db $(BUILD)/shim.so $(
 	sh test/test_pool_round_trip.sh $(BUILD)/test_reader $(CONTRACTDIR)
 	sh test/test_no_figures.sh $(BUILD)/test_reader $(CONTRACTDIR)
 	sh test/test_scheme_round_trip.sh $(BUILD)/plugin-qualification-db $(CONTRACTDIR)
+	python3 test/test_writer.py $(BUILD)/plugin-qualification-db $(CONTRACTDIR)
+	python3 test/test_writer_parity.py $(BUILD)/plugin-qualification-db $(CONTRACTDIR)
 	sh test/test_rehash.sh $(BUILD)/test_reader $(CONTRACTDIR) $(BUILD)/pin_digest
 	PDQ_PIN_DIGEST=$(abspath $(BUILD)/pin_digest) python3 tools/test-elf-load-records.py
 	sh test/test_nm.sh $(BUILD)/$(SONAME)

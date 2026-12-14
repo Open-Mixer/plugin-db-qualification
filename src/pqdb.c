@@ -4,6 +4,7 @@
  * It reads no environment variable: the command and the tests do. Never called from a real-time path. */
 #define _GNU_SOURCE
 #include <plugin-qualification-db/pqdb.h>
+#include "pqdb_internal.h"
 #include "pqdb_record.h"
 #include "pqdb_sql.h"   /* PQDB_DDL and the migrations, generated from schema/ by the Makefile */
 
@@ -929,6 +930,28 @@ static int migrate_user(const char *path, int from, const char *cdir, const pqdb
     st = migrate_db(db, path, from, 1, cdir, search, err);
     sqlite3_close(db);
     return st;
+}
+
+const char *pqdbi_ddl(void)
+{
+    return PQDB_DDL;
+}
+
+int pqdbi_migrate_user(const char *path, int from, const char *contract_dir, pqdb_error *err)
+{
+    return migrate_user(path, from, contract_dir, NULL, err);
+}
+
+int pqdbi_scope_layer(pqdb_scope scope, char *out, size_t n)
+{
+    struct passwd *pw;
+    if (scope == PQDB_SCOPE_SYSTEM)
+        return snprintf(out, n, "%s", SYSTEM_PATH) < (int)n ? 0 : -1;
+    pw = getpwuid(geteuid());
+    if (scope != PQDB_SCOPE_USER || !pw || !pw->pw_dir || strlen(pw->pw_dir) + sizeof USER_SUFFIX > n)
+        return -1;
+    snprintf(out, n, "%s" USER_SUFFIX, pw->pw_dir);
+    return 0;
 }
 
 /* a base at `from`, older than the reader (spec section 3.6, #122): its open handle `file` copied into an in-memory

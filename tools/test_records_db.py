@@ -10,7 +10,8 @@ The words come from the owners' contract documents. The test assembles a contrac
 TEST ONLY, the tool reads no environment variable. PDQ_SIBLINGS names the directory that holds the clones
 (plugin-hostd, plugin-hostd-protocol, plugin-db, omx-clap-core); each domain is read from `contract.d/<domain>/` at
 PDQ_REF (default origin/main), the hosting domain from omx-clap-core's; tools/sibling_contract.py assembles it. Without
-PDQ_SIBLINGS the tests that need the words are skipped, saying so.
+PDQ_SIBLINGS the tests that need the words are skipped, saying so. The tool writes the records through the command
+PDQ_COMMAND names (make cmd builds build/plugin-qualification-db); without it the tests that build a base are skipped.
 """
 import contextlib
 import copy
@@ -60,10 +61,20 @@ def tearDownModule():
     remove()
 
 
+def command():
+    """The plugin-qualification-db command the tool writes the records with (the C writer): TEST ONLY, PDQ_COMMAND names
+    a built one (make cmd: build/plugin-qualification-db). Without it the tests that build a base are skipped, saying so."""
+    c = os.environ.get("PDQ_COMMAND")
+    if not c:
+        raise unittest.SkipTest("PDQ_COMMAND is not set: no plugin-qualification-db command to write the records with")
+    return os.path.abspath(c)
+
+
 def run_tool(records, out, contract, *extra):
     if not os.path.exists(TOOL):
         raise AssertionError(f"{TOOL} does not exist")
-    cmd = [sys.executable, "-B", TOOL, "--records", records, "--out", out, "--contract-dir", contract, *extra]
+    cmd = [sys.executable, "-B", TOOL, "--records", records, "--out", out, "--contract-dir", contract,
+           "--command", command(), *extra]
     return subprocess.run(cmd, capture_output=True, text=True)
 
 

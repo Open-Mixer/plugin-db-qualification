@@ -50,6 +50,20 @@ RPM_PACKAGES = [PACKAGE, "libplugin-qualification-db", "libplugin-qualification-
                 "plugin-qualification-db-schema", "plugin-qualification-db-write"]
 PACKAGE_FILES = (".install", ".symbols", ".lintian-overrides")
 SPEC = os.path.join("packaging", f"{PACKAGE}.spec")
+# the upgrade path of the records package the naming standard renamed (omx-contract docs/naming.md, rule 6): the one
+# relation this source carries, on the records package alone, naming one older package in exactly these forms, for one
+# release; it goes in the next release
+UPGRADE_PATH_DEB = {"Replaces": r"(\S+) \(<< \$\{binary:Version\}\)", "Breaks": r"(\S+) \(<< \$\{binary:Version\}\)"}
+UPGRADE_PATH_RPM = {"Obsoletes": r"(\S+) < %\{version\}-%\{release\}", "Provides": r"(\S+) = %\{version\}-%\{release\}"}
+
+
+def upgrade_path(forms, field, value):
+    """The older package a relation field names as the records package's upgrade path, or None.
+    PRE: forms is UPGRADE_PATH_DEB or UPGRADE_PATH_RPM, field a relation field's name, value its text.
+    POST: the one package named when value is that field's upgrade-path form and names no package of this source; None
+    for any other relation."""
+    m = re.fullmatch(forms[field], value.strip()) if field in forms else None
+    return m.group(1) if m and m.group(1) not in DEB_PACKAGES + RPM_PACKAGES else None
 ARCH_CLASSES = os.path.join("packaging", "arch-classes")
 RELEASE_ARCHES = os.path.join("packaging", "release-arches")
 QUALIFICATION = os.path.join("usr", "share", "omx", "qualification")
@@ -215,7 +229,10 @@ def import_set(root, cls, set_, out, provenance=None):
     for byte, and the provenance given. An *.unmeasured.json is left out and named in `left` (an unmeasured record never
     applies; owner ruling on plugin-qualification#141, 2026-11-23). Refused by name, and then nothing is written (a set that
     fails the records check is removed again): file-other, class-unknown, set-exists, dir-absent, dir-empty, probe-missing,
-    qualification-missing, set-check-failed. Returns the number of records and the names left out."""
+    qualification-missing, set-check-failed. Returns the number of records and the names left out.
+    PRE: root is a checkout of this tree, cls a class of packaging/arch-classes, out a plugin-qualify --out directory.
+    POST: records/<cls>/<set_>/ holds the set and it passes the records check, or ImportRefused is raised by name and
+    nothing is left written."""
     if cls not in {line["class"] for line in arch_classes(root)}:
         raise ImportRefused("class-unknown", f"{cls!r} is not a class of {ARCH_CLASSES}")
     dest = os.path.join(root, "records", cls, set_)
@@ -287,6 +304,10 @@ def control_stanzas(root):
 
 
 def problems(root):
+    """What keeps the tree's one records package from carrying its sets.
+    PRE: root is a checkout of this tree (an unreadable packaging/arch-classes or release-arches is one problem).
+    POST: one line per problem, naming the file and the rule; an empty list is a tree whose package, architectures and
+    sets agree, with no relation but the records package's upgrade path."""
     out = []
     try:
         lines = arch_classes(root)
@@ -300,9 +321,11 @@ def problems(root):
         out.append(f"records/{c}/: class {c} has no architecture in {ARCH_CLASSES}")
     deb_arches = sorted({line["deb"] for line in lines})
 
-    for s in control_stanzas(root):
+    for stanza in read(root, "debian", "control").strip().split("\n\n"):
+        s = dict(re.findall(r"^([A-Za-z-]+): *(.*)$", stanza, re.M))
         for field in ("Provides", "Replaces", "Breaks", "Conflicts"):
-            if field in s:
+            values = re.findall(rf"^{field}: *(.*?) *$", stanza, re.M)
+            if any(not (s.get("Package") == PACKAGE and upgrade_path(UPGRADE_PATH_DEB, field, v)) for v in values):
                 out.append(f"debian/control: {s.get('Package', 'the source')}: {field} is a relation; the packages of this source "
                            "carry none (the older names are pruned from the channel)")
     binaries = [s for s in control_stanzas(root) if "Package" in s]
@@ -325,7 +348,7 @@ def problems(root):
     except OSError:
         return out + [f"{SPEC}: missing"]
     for field in ("Provides", "Obsoletes", "Conflicts"):
-        if re.search(rf"^{field}:", spec, re.M):
+        if any(not upgrade_path(UPGRADE_PATH_RPM, field, v) for v in re.findall(rf"^{field}: *(.*?) *$", spec, re.M)):
             out.append(f"{SPEC}: {field}: is a relation; the packages of this source carry none (the older names are pruned from the channel)")
     if not re.search(rf"^Name: *{re.escape(PACKAGE)}$", spec, re.M):
         out.append(f"{SPEC}: Name is not {PACKAGE}")

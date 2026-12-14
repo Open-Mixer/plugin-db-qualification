@@ -235,6 +235,18 @@ class Check(Tree):
             self.assertIn(f"{field}: is a relation", self.problems())
             self.edit(SPEC, f"\n{field}: foo = 1\n", "")
 
+    def test_the_upgrade_path_is_the_one_relation(self):
+        """The renamed records package's upgrade path is the one relation; the same field in any other form is refused."""
+        self.assertEqual([p for p in self.problems().split("\n") if "relation" in p], [])
+        line = re.search(r"^Obsoletes: .*$", self.read_file(SPEC), re.M).group(0)
+        self.edit(SPEC, line, line.split(" <")[0] + " < 1")
+        self.assertIn("Obsoletes: is a relation", self.problems())
+        self.edit(SPEC, line.split(" <")[0] + " < 1", line)
+        line = re.search(r"^Breaks: .*$", self.read_file("debian/control"), re.M).group(0)
+        self.edit("debian/control", line, "Breaks: foo")
+        self.assertIn("Breaks is a relation", self.problems())
+        self.edit("debian/control", "Breaks: foo", line)
+
     def layout(self, deb=None, rpm=None):
         """The tree's debian/control and spec with the records package and the reader's three, or the given names."""
         deb = DEB_NAMES[1:] if deb is None else deb
@@ -342,7 +354,7 @@ class Import(Tree):
 
     def write_prov(self, set_, **over):
         prov = {"schema": "plugin-qualify.distributed-provenance/1", "set": set_, "hostClass": "x86-64",
-                "package": {"name": f"plugin-db-qualification-x86-64-{set_}"}, "hostProfile": "omx-clap-host", "grid": "48000/512"}
+                "package": {"name": f"plugin-qualification-db-x86-64-{set_}"}, "hostProfile": "omx-clap-host", "grid": "48000/512"}
         prov.update(over)
         with open(self.prov, "w") as f:
             json.dump(prov, f)
@@ -470,22 +482,22 @@ class Dependencies(Tree):
     records are inert data without the sync, and plugin-qualify builds on plugin-hostd, which builds on this source's
     reader, so a hard one left the records uninstallable in the staged install check until a later layer published."""
 
-    def test_both_formats_recommend_plugin_qualify_by_its_bare_name(self):
+    def test_both_formats_recommend_plugin_qualification_by_its_bare_name(self):
         control = self.read_file("debian/control")
         stanza = next(t for t in control.split("\n\n") if t.startswith(f"Package: {PKG}\n"))
-        self.assertRegex(stanza, r"(?m)^Recommends: plugin-qualify$")
-        self.assertNotRegex(stanza, r"(?m)^Depends: .*\bplugin-qualify\b")
+        self.assertRegex(stanza, r"(?m)^Recommends: plugin-qualification$")
+        self.assertNotRegex(stanza, r"(?m)^Depends: .*\bplugin-qualification(?![-\w])")
         self.assertNotIn("${qualify:Depends}", control)
         spec = self.read_file(SPEC)
-        self.assertEqual(re.findall(r"(?m)^Recommends: plugin-qualify\b.*$", spec), ["Recommends: plugin-qualify"])
-        self.assertEqual(re.findall(r"(?m)^Requires: plugin-qualify\b.*$", spec), [])
+        self.assertEqual(re.findall(r"(?m)^Recommends: plugin-qualification(?![-\w]).*$", spec), ["Recommends: plugin-qualification"])
+        self.assertEqual(re.findall(r"(?m)^Requires: plugin-qualification(?![-\w]).*$", spec), [])
         if shutil.which("rpmspec"):
             def q(*what):
                 return subprocess.run(["rpmspec", "-q", "--target", "x86_64", *what, self.path(SPEC)],
                                       capture_output=True, text=True, check=True).stdout
-            self.assertIn("plugin-qualify\n", q("--recommends"))
-            self.assertNotRegex(q("--recommends"), r"plugin-qualify [<>=]")
-            self.assertNotIn("plugin-qualify", q("--requires"))
+            self.assertIn("plugin-qualification\n", q("--recommends"))
+            self.assertNotRegex(q("--recommends"), r"plugin-qualification [<>=]")
+            self.assertNotRegex(q("--requires"), r"(?m)^plugin-qualification(?![-\w])")
             self.assertEqual(q("--obsoletes").split(), [])
             self.assertEqual(q("--qf", "%{name}\n").split(), RPM_NAMES)
 
@@ -494,8 +506,8 @@ class Dependencies(Tree):
         third-party sqlite floor. Sabotage: an OpenMixer floor put back is named."""
         for rel in ("debian/control", SPEC):
             self.assertEqual(hand_written_versions(self.read_file(rel)), [], rel)
-        self.edit(SPEC, "Recommends: plugin-qualify\n", "Recommends: plugin-qualify >= 0.21.0\n")
-        self.assertEqual(hand_written_versions(self.read_file(SPEC)), ["plugin-qualify >= 0.21.0"])
+        self.edit(SPEC, "Recommends: plugin-qualification\n", "Recommends: plugin-qualification >= 0.21.0\n")
+        self.assertEqual(hand_written_versions(self.read_file(SPEC)), ["plugin-qualification >= 0.21.0"])
         # Build-Depends and the -dev package's Depends both name libomx-contract-domain-dev: both floors are named
         self.edit("debian/control", "libomx-contract-domain-dev,", "libomx-contract-domain-dev (>= 3.20.0),")
         self.assertEqual(hand_written_versions(self.read_file("debian/control")), ["libomx-contract-domain-dev (>= 3.20.0)"] * 2)
@@ -508,7 +520,10 @@ THIRD_PARTY_FLOORS = re.compile(r"^(libsqlite3-dev|libsqlite3-0) \(>= 3\.37\.0\)
 def hand_written_versions(text):
     """The relations of a spec or control text that carry a version, other than = between this source's own packages
     (= %{version}-%{release}, = ${binary:Version}, = ${source:Version}), debhelper-compat (= 13) and the third-party
-    floors."""
+    floors, and the renamed records package's upgrade path (sets.upgrade_path)."""
+    text = "\n".join(l for l in text.split("\n") if not (":" in l and (
+        sets.upgrade_path(sets.UPGRADE_PATH_DEB, l.split(":", 1)[0], l.split(":", 1)[1])
+        or sets.upgrade_path(sets.UPGRADE_PATH_RPM, l.split(":", 1)[0], l.split(":", 1)[1]))))
     deb = re.findall(r"[A-Za-z0-9.+_:-]+ *\([<>=]+ *[^)]*\)", text)
     rpm = [v.strip() for v in re.findall(r"(?m)^(?:(?:Build)?Requires|Recommends|Suggests): *(.*)$", text) if re.search(r"[<>=]", v)]
     own = re.compile(r"\(= \$\{(binary|source):Version\}\)$|^debhelper-compat \(= 13\)$|= %\{version\}-%\{release\}$")

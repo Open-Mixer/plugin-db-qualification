@@ -14,6 +14,7 @@ b96000-256/qualification, one record and one unmeasured plugin each.
 import filecmp
 import importlib.util
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -109,7 +110,9 @@ class BuildPackage(unittest.TestCase):
         text = self.spec_text()
         for n in names:
             self.assertNotIn(n, text)
-        self.assertNotRegex(text, r"(?m)^(Provides|Obsoletes|Conflicts):")
+        # the one relation is the renamed records package's upgrade path (tools/sets.py upgrade_path)
+        self.assertEqual([l for l in text.split("\n") if re.match(r"(Provides|Obsoletes|Conflicts):", l)
+                          and not sets.upgrade_path(sets.UPGRADE_PATH_RPM, l.split(":", 1)[0], l.split(":", 1)[1])], [])
 
     def read(self, *path):
         with open(os.path.join(self.tree, *path), encoding="utf-8") as f:

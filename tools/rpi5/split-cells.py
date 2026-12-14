@@ -93,6 +93,9 @@ def split(rec, cell):
 
 
 def provenance(prov, name, cell):
+    """The provenance of one cell's set split from a whole set's.
+    PRE: prov is a set's provenance (with package and hostClass), name the cell's set name, cell its (rate, quantum).
+    POST: a new provenance, prov untouched: its set and package name the cell's set, its grid the cell."""
     new = copy.deepcopy(prov)
     new["set"] = name
     new["package"]["name"] = f"plugin-qualification-db-{prov['hostClass']}-{name}"

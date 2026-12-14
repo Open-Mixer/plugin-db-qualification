@@ -19,6 +19,10 @@ ORDER = ["image", "board", "kernel", "measured", "hostProfile", "realtime", "jac
 
 
 def main(template, meta, dst, run, sha, measured):
+    """Write the provenance of one Fedora 44 cell's set from the template and the Job's metadata.
+    PRE: meta holds installed.txt naming every HOST package, and plugin-packages.tsv; template is a provenance JSON.
+    POST: dst holds the template with the host and plugin packages, the run, its source sha and the measured records;
+    a HOST package missing from installed.txt exits by name with nothing written."""
     d = json.load(open(template, encoding="utf-8"))
     installed = {}
     for line in open(os.path.join(meta, "installed.txt"), encoding="utf-8"):

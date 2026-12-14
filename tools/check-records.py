@@ -192,6 +192,10 @@ def summary_problems(summary, set_name, host_class, records):
 
 
 def check_set(path):
+    """The problems of the record set at path, as plugin-qualify-sync reads it, and its number of records.
+    PRE: path is a records/<host class>/<set>/ directory (a missing provenance is a problem, not a raise).
+    POST: (problems, records): every problem one line naming the file and why, an empty list a set that passes; records
+    the number of records the set holds (0 when its provenance cannot be read)."""
     problems = []
     path = os.path.normpath(path)
     set_name = os.path.basename(path)

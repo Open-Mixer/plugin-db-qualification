@@ -20,7 +20,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # module of Requires.private -> (deb development package, rpm development package)
 DEV = {
     "sqlite3": ("libsqlite3-dev", "sqlite-devel"),
-    "libomx-contract-domain": ("libomx-contract-domain-dev", "libomx-contract-domain-devel"),
+    "omx-contract-domain": ("libomx-contract-domain-dev", "libomx-contract-domain-devel"),
 }
 # third-party modules: their floor is an API fact of that project and stays (kept: third-party)
 THIRD_PARTY = {"sqlite3"}

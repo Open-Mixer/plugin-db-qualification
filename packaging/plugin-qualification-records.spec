@@ -76,7 +76,9 @@ Requires: sqlite-libs >= 3.37.0
 The C library that reads the qualification store: the base database of
 plugin-qualification-records and a user layer, merged by whole record, with
 every word column checked against the contract domains that own its words.
-It reads figures at start-up, never in a real-time path.
+It reads figures at start-up, never in a real-time path. It is also the
+store's writer: pqdb_put, pqdb_put_no_figures and pqdb_delete, one
+transaction each.
 
 %package -n libplugin-qualification-db-devel
 Summary: Reader of the OpenMixer qualification store, development files
@@ -95,7 +97,9 @@ Requires: libplugin-qualification-db%{?_isa} = %{version}-%{release}
 %description -n plugin-qualification-db
 plugin-qualification-db query --json prints the results of the base database
 and the user layer, one JSON object per line; check opens both layers and the
-words they hold.
+words they hold. put, delete and no-figures write the user or the system layer
+through the library, every word checked against the installed contract
+domains; put --base writes the records of a set into a base being built.
 
 %package -n plugin-qualification-db-schema
 Summary: DDL of the OpenMixer qualification store
@@ -106,6 +110,8 @@ The SQL that creates the qualification store, one copy, at
 /usr/share/plugin-qualification-db/qualification.sql. The writer creates a user
 layer from it, and test fixtures read it with no checkout.
 
+# the Python writer stays one more release beside the C writer (plugin-qualification-db put, delete, no-figures, the same
+# inputs and refusals); the next release Obsoletes it by plugin-qualification-db and drops it
 %package -n plugin-qualification-db-write
 Summary: Writer of the OpenMixer qualification store's user and system layers
 BuildArch: noarch
@@ -121,6 +127,10 @@ removes one. Every word is checked against the installed contract domains and
 the binary's path, file list and key against the rules of the store; a refusal
 is named on standard error and writes nothing.
 
+plugin-qualification-db put, delete and no-figures write the layers with the
+same inputs and refusals through the C library; this package is kept for one
+more release, and the next one replaces it with plugin-qualification-db.
+
 %prep
 %autosetup
 
@@ -135,10 +145,11 @@ for class in $(ls %{buildroot}%{qual_dir}); do
     echo "%{qual_dir}/$class/"
 done > records.files
 # the base database of the same sets, beside them: its words are checked against the contract directory's domains
-# (the contract packages of BuildRequires) and its commit is BUILT_FROM's (git archive substituted it)
+# (the contract packages of BuildRequires) and its commit is BUILT_FROM's (git archive substituted it); its records go in
+# through the command %%build made (plugin-qualification-db put --base, the C writer)
 classes=$(python3 tools/sets.py list rpm %{_target_cpu} | cut -d' ' -f1 | sort -u | sed 's/^/--class /')
 python3 tools/records-db.py --records records $classes --contract-dir "$(pkg-config --variable=contractdir libomx-domain)" \
-    --built-from-file BUILT_FROM --out %{buildroot}%{qual_dir}/qualification.sqlite
+    --command build/plugin-qualification-db --built-from-file BUILT_FROM --out %{buildroot}%{qual_dir}/qualification.sqlite
 echo "%{qual_dir}/qualification.sqlite" >> records.files
 %make_install PREFIX=%{_prefix} LIBDIR=%{_libdir}
 

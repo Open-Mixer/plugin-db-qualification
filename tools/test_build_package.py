@@ -167,7 +167,7 @@ class BuildPackage(unittest.TestCase):
         # no stanza and no install file: the arm64 package carries records/rpi5/ whole, and the spec does not move
         self.assertEqual(self.snapshot("debian"), self.debian)
         spec = self.spec_text()
-        self.assertNotRegex(spec, r"(?m)^(Provides|Obsoletes|Conflicts):")
+        self.assert_folded_by_the_rpm([])
         self.assertEqual(spec, spec_before)
         self.assertEqual(os.listdir(self.other), ["provenance.json"])
         self.assertEqual(sets.problems(self.tree), [])

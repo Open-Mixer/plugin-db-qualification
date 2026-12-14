@@ -498,7 +498,11 @@ class Dependencies(Tree):
             self.assertIn("plugin-qualification\n", q("--recommends"))
             self.assertNotRegex(q("--recommends"), r"plugin-qualification [<>=]")
             self.assertNotRegex(q("--requires"), r"(?m)^plugin-qualification(?![-\w])")
-            self.assertEqual(q("--obsoletes").split(), [])
+            # the one Obsoletes is the renamed records package's upgrade path, the older name below this version
+            old = sets.upgrade_path(sets.UPGRADE_PATH_RPM, "Obsoletes",
+                                    re.search(r"(?m)^Obsoletes: *(.*)$", self.read_file(SPEC)).group(1))
+            self.assertEqual(q("--obsoletes").split()[:2], [old, "<"])
+            self.assertEqual(len(q("--obsoletes").split()), 3)
             self.assertEqual(q("--qf", "%{name}\n").split(), RPM_NAMES)
 
     def test_no_openmixer_relation_carries_a_hand_written_version(self):

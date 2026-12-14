@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com> */
-/* plugin-qualification-db: the command over the reader (this repository's qualification store spec, sections 2 and 6).
- * The only program that reads PLUGIN_QUALIFICATION_DB_BASE, PLUGIN_QUALIFICATION_DB_USER and OMX_CONTRACT_PATH. */
+/* plugin-qualification-db: the command over the reader and the writer (this repository's qualification store spec,
+ * sections 2, 6 and 6.1). The only program that reads PLUGIN_QUALIFICATION_DB_BASE, PLUGIN_QUALIFICATION_DB_USER and
+ * OMX_CONTRACT_PATH. */
 #define _GNU_SOURCE
 #include <plugin-qualification-db/pqdb.h>
 
@@ -22,6 +23,13 @@ static void usage(void)
         "           --pkg-distro D --pkg-arch A] [--binary-path P] [--layer user|base] [--records] --json [common options]\n"
         "       plugin-qualification-db counts [--layer user|base] --json [common options]\n"
         "       plugin-qualification-db check [common options]\n"
+        "       plugin-qualification-db put --scope user|system --offer WORD --host-class WORD [writer options] < record\n"
+        "       plugin-qualification-db put --base FILE --set CLASS/SET [--contract-dir DIR] FILE-NAME... < records\n"
+        "       plugin-qualification-db delete --scope user|system --sha256 H --format F --uri U --offer O --host-class C\n"
+        "           [writer options]\n"
+        "       plugin-qualification-db no-figures --scope user|system --format F --uri U --host H --reason WORD\n"
+        "           --file PATH=SHA256 ... [--at TIME] [writer options]\n"
+        "writer options: --root DIR (the directory of the layer file, in place of the scope's) --contract-dir DIR\n"
         "common options: --base PATH --user PATH --contract-dir DIR | --scope user|system\n"
         "  (absent: PLUGIN_QUALIFICATION_DB_BASE, PLUGIN_QUALIFICATION_DB_USER, OMX_CONTRACT_PATH, then the installed\n"
         "  places; --user '' reads no user layer; --scope opens the production places of that scope and takes neither\n"
@@ -200,6 +208,212 @@ static int check_key(const pqdb_result *r, void *ctx)
     return 0;
 }
 
+
+/* ---- the writer's verbs ---- */
+#define WNAME "plugin-qualification-db"
+
+static int refused(const pqdb_error *e)
+{
+    fprintf(stderr, WNAME ": refused: %s: %s\n", e->code ? e->code : "refused", e->message);
+    return 1;
+}
+
+/* all of standard input, NUL-terminated; NULL when it cannot be read or holds a NUL byte */
+static char *read_stdin(size_t *len)
+{
+    size_t cap = 1 << 16, n = 0;
+    char *b = malloc(cap);
+    while (b) {
+        size_t got;
+        if (n + 1 >= cap) {
+            char *nb = realloc(b, cap *= 2);
+            if (!nb) { free(b); return NULL; }
+            b = nb;
+        }
+        got = fread(b + n, 1, cap - n - 1, stdin);
+        n += got;
+        if (got == 0) {
+            if (ferror(stdin)) { free(b); return NULL; }
+            break;
+        }
+    }
+    if (!b)
+        return NULL;
+    b[n] = 0;
+    if (memchr(b, 0, n)) { free(b); return NULL; }
+    *len = n;
+    return b;
+}
+
+/* the next JSON document of a stream of them: its bytes [*start, *end), by brackets and strings; 0 at the end of the
+   stream, -1 on a document that does not close */
+static int next_document(const char *p, const char *end, const char **start, const char **stop)
+{
+    int depth = 0, str = 0;
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r'))
+        p++;
+    if (p == end)
+        return 0;
+    *start = p;
+    if (*p != '{' && *p != '[')
+        return -1;
+    for (; p < end; p++) {
+        if (str) {
+            if (*p == '\\') p++;
+            else if (*p == '"') str = 0;
+            continue;
+        }
+        if (*p == '"') str = 1;
+        else if (*p == '{' || *p == '[') depth++;
+        else if ((*p == '}' || *p == ']') && --depth == 0) { *stop = p + 1; return 1; }
+    }
+    return -1;
+}
+
+static int writer_main(const char *verb, int argc, char **argv)
+{
+    const char *scope = NULL, *offer = NULL, *cls = NULL, *root = NULL, *cdir = NULL, *sha = NULL, *format = NULL;
+    const char *uri = NULL, *host = NULL, *reason = NULL, *at = NULL, *base = NULL, *set = NULL;
+    const char **files = NULL, **names = NULL;
+    int nfiles = 0, nnames = 0, rc;
+    int is_put = strcmp(verb, "put") == 0, is_delete = strcmp(verb, "delete") == 0, is_nf = strcmp(verb, "no-figures") == 0;
+    char layer[4200];
+    pqdb_error err = { NULL, "" };
+    pqdb_scope sc;
+
+    files = calloc((size_t)argc, sizeof *files);
+    names = calloc((size_t)argc, sizeof *names);
+    if (!files || !names) { fprintf(stderr, WNAME ": out of memory\n"); return 1; }
+    for (int i = 2; i < argc; i++) {
+        const char *a = argv[i];
+        const char **target = NULL;
+        if (strcmp(a, "--scope") == 0) target = &scope;
+        else if (strcmp(a, "--root") == 0) target = &root;
+        else if (strcmp(a, "--contract-dir") == 0) target = &cdir;
+        else if ((is_put || is_delete) && strcmp(a, "--offer") == 0) target = &offer;
+        else if ((is_put || is_delete) && strcmp(a, "--host-class") == 0) target = &cls;
+        else if (is_put && strcmp(a, "--base") == 0) target = &base;
+        else if (is_put && strcmp(a, "--set") == 0) target = &set;
+        else if (is_delete && strcmp(a, "--sha256") == 0) target = &sha;
+        else if ((is_delete || is_nf) && strcmp(a, "--format") == 0) target = &format;
+        else if ((is_delete || is_nf) && strcmp(a, "--uri") == 0) target = &uri;
+        else if (is_nf && strcmp(a, "--host") == 0) target = &host;
+        else if (is_nf && strcmp(a, "--reason") == 0) target = &reason;
+        else if (is_nf && strcmp(a, "--at") == 0) target = &at;
+        else if (is_nf && strcmp(a, "--file") == 0) {
+            if (++i >= argc) { usage(); return 2; }
+            files[nfiles++] = argv[i];
+            continue;
+        } else if (is_put && base && a[0] != '-') {
+            names[nnames++] = a;
+            continue;
+        } else { usage(); return 2; }
+        if (++i >= argc) { usage(); return 2; }
+        *target = argv[i];
+    }
+    if (!cdir) cdir = getenv("OMX_CONTRACT_PATH");
+    if (cdir && !*cdir) cdir = NULL;
+
+    if (is_put && base) {   /* the records of one set into a base being built */
+        char *in, setclass[256];
+        const char *cls_end;
+        const char **docs, *p, *start = NULL, *stop = NULL;
+        char **offers_buf, **names_buf, **docs_buf;
+        size_t len;
+        int n = 0, at_i = -1;
+        if (!set || scope || offer || cls || root || !(cls_end = strchr(set, '/')) || cls_end == set || !cls_end[1] ||
+            (size_t)(cls_end - set) >= sizeof setclass) {
+            fprintf(stderr, WNAME ": put --base takes --set CLASS/SET and the records' file names, and no --scope, --offer, "
+                    "--host-class or --root\n");
+            return 2;
+        }
+        snprintf(setclass, sizeof setclass, "%.*s", (int)(cls_end - set), set);
+        if (!(in = read_stdin(&len))) { fprintf(stderr, WNAME ": refused: file-unreadable: standard input: cannot be read\n"); return 1; }
+        docs = calloc((size_t)nnames + 1, sizeof *docs);
+        docs_buf = calloc((size_t)nnames + 1, sizeof *docs_buf);
+        names_buf = calloc((size_t)nnames + 1, sizeof *names_buf);
+        offers_buf = calloc((size_t)nnames + 1, sizeof *offers_buf);
+        if (!docs || !docs_buf || !names_buf || !offers_buf) { fprintf(stderr, WNAME ": out of memory\n"); return 1; }
+        for (p = in; ; p = stop) {
+            int got = next_document(p, in + len, &start, &stop);
+            if (got == 0) break;
+            if (got < 0 || n >= nnames) {
+                fprintf(stderr, WNAME ": refused: file-unreadable: standard input: %s\n",
+                        got < 0 ? "a document that does not close, or is no object" : "more documents than file names");
+                return 1;
+            }
+            docs_buf[n] = strndup(start, (size_t)(stop - start));
+            docs[n] = docs_buf[n];
+            n++;
+        }
+        if (n != nnames) {
+            fprintf(stderr, WNAME ": refused: file-unreadable: standard input: %d documents for %d file names\n", n, nnames);
+            return 1;
+        }
+        for (int i = 0; i < n; i++) {
+            /* <name>.<offer>.qualification.json: the offer is the last dotted word before the suffix */
+            const char *f = names[i], *suffix = ".qualification.json";
+            size_t fl = strlen(f), sl = strlen(suffix);
+            char *stem, *dot;
+            if (strchr(f, '/') || fl <= sl || strcmp(f + fl - sl, suffix) != 0 || !(stem = strndup(f, fl - sl)) ||
+                !(dot = strrchr(stem, '.')) || dot == stem || !dot[1]) {
+                fprintf(stderr, WNAME ": refused: file-name: %s/%s: the name is <name>.<offer>.qualification.json\n", set, f);
+                return 1;
+            }
+            *dot = 0;
+            names_buf[i] = stem;
+            offers_buf[i] = dot + 1;
+        }
+        rc = pqdb_put_base(base, setclass, cls_end + 1, cdir, n, docs, (const char *const *)names_buf,
+                           (const char *const *)offers_buf, &at_i, &err);
+        return rc ? refused(&err) : 0;
+    }
+    if (!scope || (strcmp(scope, "user") != 0 && strcmp(scope, "system") != 0)) {
+        fprintf(stderr, WNAME ": --scope is user or system\n");
+        return 2;
+    }
+    if (set || nnames) { usage(); return 2; }
+    sc = strcmp(scope, "system") == 0 ? PQDB_SCOPE_SYSTEM : PQDB_SCOPE_USER;
+    if (root && snprintf(layer, sizeof layer, "%s/qualification.sqlite", root) >= (int)sizeof layer) {
+        fprintf(stderr, WNAME ": --root: the path is too long\n");
+        return 2;
+    }
+    if (is_put) {
+        char *in;
+        size_t len;
+        if (!offer || !cls) { usage(); return 2; }
+        if (!(in = read_stdin(&len))) { fprintf(stderr, WNAME ": refused: file-unreadable: standard input: cannot be read\n"); return 1; }
+        rc = pqdb_put(sc, root ? layer : NULL, cdir, in, offer, cls, &err);
+        free(in);
+        return rc ? refused(&err) : 0;
+    }
+    if (is_delete) {
+        if (!sha || !format || !uri || !offer || !cls) { usage(); return 2; }
+        rc = pqdb_delete(sc, root ? layer : NULL, cdir, sha, format, uri, offer, cls, &err);
+        return rc ? refused(&err) : 0;
+    }
+    {
+        const char **path = calloc((size_t)nfiles + 1, sizeof *path), **digest = calloc((size_t)nfiles + 1, sizeof *digest);
+        if (!format || !uri || !host) { usage(); return 2; }
+        if (!path || !digest) { fprintf(stderr, WNAME ": out of memory\n"); return 1; }
+        for (int i = 0; i < nfiles; i++) {
+            /* <path>=<sha256>, split at the last '=' */
+            const char *eq = strrchr(files[i], '=');
+            char *pp;
+            if (!eq) {
+                fprintf(stderr, WNAME ": refused: field-type: --file %s: not <path>=<sha256>\n", files[i]);
+                return 1;
+            }
+            if (!(pp = strndup(files[i], (size_t)(eq - files[i])))) { fprintf(stderr, WNAME ": out of memory\n"); return 1; }
+            path[i] = pp;
+            digest[i] = eq + 1;
+        }
+        rc = pqdb_put_no_figures(sc, root ? layer : NULL, cdir, format, uri, host, reason ? reason : "", nfiles, path, digest,
+                                 at, &err);
+        return rc ? refused(&err) : 0;
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *base = NULL, *user = NULL, *cdir = NULL, *scope = NULL, *layer = NULL;
@@ -215,6 +429,8 @@ int main(int argc, char **argv)
 
     if (argc < 2) { usage(); return 2; }
     verb = argv[1];
+    if (strcmp(verb, "put") == 0 || strcmp(verb, "delete") == 0 || strcmp(verb, "no-figures") == 0)
+        return writer_main(verb, argc, argv);
     is_query = strcmp(verb, "query") == 0; is_counts = strcmp(verb, "counts") == 0; is_check = strcmp(verb, "check") == 0;
     if (!is_query && !is_counts && !is_check) { usage(); return 2; }
     for (int i = 2; i < argc; i++) {

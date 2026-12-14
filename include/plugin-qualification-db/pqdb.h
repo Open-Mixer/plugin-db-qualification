@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com> */
 /** @file
- * The qualification store's reader (this repository's qualification store spec, section 6).
+ * The qualification store's reader and writer (this repository's qualification store spec, sections 6 and 6.1).
  *
  * NEVER IN A REAL-TIME PATH. Every function here allocates, reads files and takes locks. A program reads a plugin's
  * figures when the plugin is added, outside its audio thread, and copies them. A handle is used by one thread at a
@@ -149,6 +149,49 @@ int  pqdb_no_figures_of(const pqdb *db, const char *format, const char *uri, con
    or of its -wal), or a layer absent at the open now exists; 0 otherwise. It opens nothing and reads no row: a program
    that keeps a handle asks it, cheaply, whether to open the store again. */
 int  pqdb_changed(const pqdb *db);
+
+/* ---- The writer (this repository's qualification store spec, section 6.1): the one writer of a layer ----
+ *
+ * Each call is one transaction. Every word is checked against the items of its column in the installed domains (or in
+ * `contract_dir`, TEST AND COMMAND ONLY), and the binary's path, file list and key against the rules of the store,
+ * exactly as tools/qualification_db.py checks them. A refusal writes nothing: the status is non-zero, pqdb_code()
+ * gives NULL for it, and err->code names it with the module's own names (`word-unknown`, `field-type`,
+ * `field-unmapped`, `schema-refused`, `no-figures-reason`, `contract.domain.absent`, ...); err->message says the record,
+ * the field and the reason. `layer` is the layer file in place of the scope's (TEST AND COMMAND ONLY; NULL: the
+ * scope's). A missing layer is created from the DDL of this library; one at an older user_version is migrated first.
+ * The schema is the reader's, PQDB_SCHEMA_VERSION. Added at 0.1.15; the soname is kept. */
+
+/* One record (a JSON document of plugin-qualify.qualification-record/1) into the layer, replacing the layer's record of
+   the same shadow key (sha256, format, uri, offer, host_class) whole, and the plugin's records with no figures. Its
+   name is its probe file's name without `.<offer>.probe.json`.
+   PRE: record is one JSON document; offer and host_class are words of QUALIFICATION_OFFERS and QUALIFICATION_HOST_CLASSES.
+   POST: 0 and the record of the key is this one, with one claim per cell; or a refusal and the layer as it was. */
+int  pqdb_put(pqdb_scope scope, const char *layer, const char *contract_dir, const char *record, const char *offer,
+              const char *host_class, pqdb_error *err);
+/* A quick check that ran and ended with no figures (section 6.0): the `n` files it was about, path[i] and sha256[i] in
+   byte order of the path, and its reason. It replaces the plugin's earlier one of that host.
+   PRE: reason is a word of QUALIFICATION_NO_FIGURES_REASONS (none: no-figures-reason); format and host words of their
+        items; n >= 1; at the time it ended, NULL for now (UTC, YYYY-MM-DDTHH:MM:SSZ).
+   POST: 0 and one record with no figures of (format, uri, host), these files; or a refusal and the layer as it was. */
+int  pqdb_put_no_figures(pqdb_scope scope, const char *layer, const char *contract_dir, const char *format, const char *uri,
+                         const char *host, const char *reason, int n, const char *const *path, const char *const *sha256,
+                         const char *at, pqdb_error *err);
+/* The layer's record of a shadow key, and its plugin row with its last record. A key the layer does not hold, and a
+   layer that is not there, are no error and change nothing; the base is no layer of a scope and is never touched.
+   PRE: sha256 is 64 lower-case hex digits (else field-type); format, uri, offer and host_class are given.
+   POST: 0 and the layer holds no record of the key; or a refusal and the layer as it was. */
+int  pqdb_delete(pqdb_scope scope, const char *layer, const char *contract_dir, const char *sha256, const char *format,
+                 const char *uri, const char *offer, const char *host_class, pqdb_error *err);
+/* BUILD ONLY: the `n` records of one set into a base being built (tools/records-db.py), in one transaction: records[i]
+   a JSON document whose file in the set is <names[i]>.<offers[i]>.qualification.json, held under the set (set_class,
+   set_name) as the base holds it. No record is replaced and no claim written: the builder settles the claims between
+   sets and writes the words of the store. A refusal names the record <set_class>/<set_name>/<file name> and sets
+   *refused_at (may be NULL) to its index.
+   PRE: base is a base made from the DDL (store_info.user_layer 0, user_version 0 or PQDB_SCHEMA_VERSION) holding the set.
+   POST: 0 and the records in the base in their order; or a refusal and the base as it was. */
+int  pqdb_put_base(const char *base, const char *set_class, const char *set_name, const char *contract_dir, int n,
+                   const char *const *records, const char *const *names, const char *const *offers, int *refused_at,
+                   pqdb_error *err);
 
 #ifdef __cplusplus
 }

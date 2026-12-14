@@ -17,10 +17,10 @@ These binary packages come from this source. The names are the Debian ones; the 
 | package | what it ships |
 | --- | --- |
 | `plugin-qualification-records` | The base layer: `/usr/share/omx/qualification/qualification.sqlite`. It is built from `records/` when the package is built, one per architecture. It also installs the records as files, until the consumers have switched to the store. |
-| `libplugin-qualification-db0` | The reader library, `libplugin-qualification-db.so.0`. It reads the base layer and a user layer and merges them. |
+| `libplugin-qualification-db0` | The library, `libplugin-qualification-db.so.0`. It reads the base layer and a user layer and merges them, and it is the store's writer: `pqdb_put`, `pqdb_put_no_figures`, `pqdb_delete`. |
 | `libplugin-qualification-db-dev` (RPM: `-devel`) | The header, the `.so` link and `plugin-qualification-db.pc`. The `.pc` variable `schema` names the DDL. |
-| `plugin-qualification-db` | The command. `plugin-qualification-db query --json` prints results; `check` opens both layers and the words they hold. |
-| `plugin-qualification-db-write` | The writer: `plugin-qualification-db-write put` and `delete`, and the Python module behind them. It writes the user layer and the system layer. |
+| `plugin-qualification-db` | The command. `plugin-qualification-db query --json` prints results; `check` opens both layers and the words they hold; `put`, `delete` and `no-figures` write the user layer and the system layer. |
+| `plugin-qualification-db-write` | The Python writer: `plugin-qualification-db-write put` and `delete`, and the Python module behind them. It writes the user layer and the system layer. The command's `put`, `delete` and `no-figures` replace it: it is kept for one more release, then the command takes its place. |
 | `plugin-qualification-db-schema` | The DDL, once, at `/usr/share/plugin-qualification-db/qualification.sql`. The writer and test fixtures read it from there. Beside it, `bench-plugins.json` (and its schema): the one bench plugin inventory, every plugin a bench measures, which each bench reads its rows from (`.pc` variable `benchplugins`). |
 
 The records package is per architecture. The library, the command and `-dev` are built for each. The writer and the
@@ -92,9 +92,15 @@ then the `contractdir` of `libomx-domain.pc`.
 ## Writing the user layer
 
 ```
-plugin-qualification-db-write put --scope user --offer default --host-class x86-64 < record.json
-plugin-qualification-db-write delete --scope user --sha256 <hash> --format clap --uri <id> --offer default --host-class x86-64
+plugin-qualification-db put --scope user --offer default --host-class x86-64 < record.json
+plugin-qualification-db delete --scope user --sha256 <hash> --format clap --uri <id> --offer default --host-class x86-64
+plugin-qualification-db no-figures --scope user --format clap --uri <id> --host omx-clap-host --reason probe.crashed \
+    --file <path>=<sha256>
 ```
+
+The C writer (`pqdb_put` and the others, through the command) and the Python writer (`plugin-qualification-db-write`,
+the same verbs) take the same inputs, check the same words and refuse by the same names; `test/test_writer_parity.py`
+feeds both the same record sets and holds their layers equal.
 
 `put` takes one record on standard input and replaces the layer's record of the same key. It creates the layer when
 there is none. A refusal is named on standard error, nothing is written, and the exit code is 1. The names are in the
@@ -107,9 +113,10 @@ The reader is built with `make` and tested with `make check`. It needs a C compi
 `STRICT` tables) and `libomx-domain` from omx-contract, found by `pkg-config`. `make install DESTDIR=... PREFIX=/usr`
 installs the library, the command, the header, the `.pc`, the DDL and the writer.
 
-The base is built by `tools/records-db.py --records records --out qualification.sqlite --contract-dir <dir>`. The
-packages run it. It needs Python 3, its `sqlite3` module and `python3-jsonschema`. Building the same records twice gives
-the same database.
+The base is built by `tools/records-db.py --records records --out qualification.sqlite --contract-dir <dir>
+--command build/plugin-qualification-db`. The packages run it after the build. The records go in through the command
+(`put --base`, the C writer), one run per set; the tool writes the sets, the words of the store and the claims. It needs
+Python 3, its `sqlite3` module and `python3-jsonschema`. Building the same records twice gives the same database.
 
 `records/` holds the sets. A set is per machine class, per sample rate and per quantum, named
 `<set>-<rate>-<quantum>`. `tools/check-records.py` checks every set the way `plugin-qualify-sync` reads it, and refuses

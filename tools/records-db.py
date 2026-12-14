@@ -3,12 +3,14 @@
 # Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
 """Builds the base qualification database from records/ (this repository's qualification store spec, section 5).
 
-    records-db.py --records <dir> --out <file> --contract-dir <dir> [--built-from-file BUILT_FROM] [--class <class> ...]
-                [--min-domain <domain>=<version> ...]
+    records-db.py --records <dir> --out <file> --contract-dir <dir> --command <plugin-qualification-db>
+                [--built-from-file BUILT_FROM] [--class <class> ...] [--min-domain <domain>=<version> ...]
 
 A build tool: it reads no environment variable. It writes a new file each run, to a temporary file in the output
 directory renamed over --out only when every record is in and user_version is set; a refusal prints its name and
-leaves no file. --class limits the build to the classes of one architecture (tools/sets.py list).
+leaves no file. The records go in through the command (plugin-qualification-db put --base, the C writer, one run per
+set); this tool writes the sets, the words of the store and the claims between sets. --class limits the build to the
+classes of one architecture (tools/sets.py list).
 --min-domain refuses a domain whose info.version is lower than the floor given for it. The package's floors are its
 Build-Depends on the contract packages; the flag is for a caller that builds from a contract directory of its own.
 """
@@ -25,8 +27,8 @@ import tempfile
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from qualification_db import (  # noqa: E402
-    Checker, Domains, Emitter, L, Map, Obj, RECORD_SCHEMA, Refusal, Scope, SCHEMA_SQL, Sentence, _insert, _insert_record,
-    _insert_tree, parse_record, schema_version)
+    Checker, Domains, Emitter, L, Map, Obj, RECORD_SCHEMA, Refusal, Scope, SCHEMA_SQL, Sentence, _insert, _insert_tree,
+    schema_version)
 
 PROVENANCE_SCHEMA = "plugin-qualify.distributed-provenance/1"
 # Issue #5's ruling (2026-11-11, applied to the store 2026-11-20): the console key waits for its desk run. The base
@@ -83,13 +85,15 @@ PROVENANCE = _provenance()
 
 
 class Writer:
-    """Builds a new base database file."""
+    """Builds a new base database file; the records go in through the command (`put --base`)."""
 
-    def __init__(self, domains, built_from):
+    def __init__(self, domains, built_from, command, contract_dir):
         self.domains = domains
         self.checker = Checker(self.domains)
         self.built_from = built_from
         self.version = schema_version()
+        self.command = command
+        self.contract_dir = contract_dir
 
     def build(self, sets, out):
         """`sets`: [(class, set, dir)] in byte order. Writes `out` (temp file and rename); a refusal leaves nothing."""
@@ -126,10 +130,10 @@ class Writer:
                 cur.execute("INSERT INTO store_domain (domain, version) VALUES (?, ?)", (dom, self.domains.version[dom]))
             for tbl, col, dom, item in self.checker.rows():
                 cur.execute("INSERT INTO word_check (tbl, col, domain, item) VALUES (?, ?, ?, ?)", (tbl, col, dom, item))
-            plugins, claims = {}, {}
-            for cls, name, d in sets:
-                self._set(cur, cls, name, d, plugins, claims)
             cur.execute("COMMIT")
+            claims = {}
+            for cls, name, d in sets:
+                self._set(db, cls, name, d, path, claims)
             bad = db.execute("PRAGMA foreign_key_check").fetchall()
             if bad:
                 raise Refusal("schema-refused", f"foreign key check failed: {bad[0]}")
@@ -138,7 +142,7 @@ class Writer:
         finally:
             db.close()
 
-    def _set(self, cur, cls, name, d, plugins, claims):
+    def _set(self, db, cls, name, d, path, claims):
         ppath = os.path.join(d, "provenance.json")
         if not os.path.isfile(ppath):
             raise Refusal("provenance-missing", f"{ppath}: a set has a provenance.json")
@@ -170,6 +174,8 @@ class Writer:
             em.refuse("set-mismatch", "set", f"provenance names {s['host_class']}/{s['name']}, the directory is {cls}/{name}")
         if prov["schema"] != PROVENANCE_SCHEMA:
             em.refuse("field-unmapped", "schema", f"expected {PROVENANCE_SCHEMA}")
+        cur = db.cursor()
+        cur.execute("BEGIN")
         sid = _insert(cur, "record_set", s)
         tier = (s["tier"], s["measured"])
         for k, v in settings.items():
@@ -184,9 +190,43 @@ class Writer:
             cur.execute("INSERT INTO set_setting (set_id, key, value) VALUES (?, ?, ?)", (sid, k, v))
         for r in scope.kids:
             _insert_tree(cur, r, {"set_id": sid}, None)
+        cur.execute("COMMIT")
         files = sorted((f for f in os.listdir(d) if f.endswith(".qualification.json")), key=os.fsencode)
+        docs = []
         for f in files:
-            self._record(cur, cls, name, d, sid, tier, f, plugins, claims)
+            label = f"{cls}/{name}/{f}"
+            recname, dot, offer = f[: -len(".qualification.json")].rpartition(".")
+            if not dot or not recname:
+                raise Refusal("file-name", f"{label}: the name is <name>.<offer>.qualification.json")
+            docs.append(json.dumps(held_back(_load(os.path.join(d, f)))))
+        self._put(path, cls, name, files, docs)
+        rows = db.execute("SELECT r.record_id, r.name, r.offer, r.probe_file, r.probe_sha256, r.probe_bytes, r.plugin_id "
+                          "FROM record r WHERE r.set_id = ? ORDER BY r.record_id", (sid,)).fetchall()
+        if len(rows) != len(files):
+            raise Refusal("schema-refused", f"{cls}/{name}: {len(files)} records, the command wrote {len(rows)}")
+        cur.execute("BEGIN")
+        try:
+            for f, row in zip(files, rows):
+                self._record(cur, cls, name, d, tier, f, row, claims)
+            cur.execute("COMMIT")
+        except BaseException:
+            cur.execute("ROLLBACK")
+            raise
+
+    def _put(self, path, cls, name, files, docs):
+        """The set's records into the base through the command, in their order: one run, one transaction. Its refusal is
+        this tool's, by the same name (the command names the record by its file)."""
+        try:
+            r = subprocess.run([self.command, "put", "--base", path, "--set", f"{cls}/{name}",
+                                "--contract-dir", self.contract_dir, *files],
+                               input="\n".join(docs), capture_output=True, text=True)
+        except OSError as e:
+            raise Refusal("command-absent", f"{self.command}: {e}") from e
+        if r.returncode != 0:
+            m = re.search(r"refused: ([^:\s]+): (.*)", r.stderr, re.S)
+            if m:
+                raise Refusal(m.group(1), m.group(2).strip())
+            raise Refusal("command-failed", f"{self.command} put --base: exit {r.returncode}: {r.stderr.strip()[:300]}")
 
     @staticmethod
     def _takes_claim(label, tier, held, held_tier, cols):
@@ -211,37 +251,29 @@ class Writer:
                           f"measured on one date ({m})")
         return m > hm
 
-    def _record(self, cur, cls, setname, d, sid, tier, fname, plugins, claims):
+    def _record(self, cur, cls, setname, d, tier, fname, row, claims):
+        """One record the command wrote: the probe output it judged, then its claims (section 4)."""
         label = f"{cls}/{setname}/{fname}"
-        stem = fname[: -len(".qualification.json")]
-        recname, dot, offer = stem.rpartition(".")
-        if not dot or not recname:
-            raise Refusal("file-name", f"{label}: the name is <name>.<offer>.qualification.json")
-        rec = held_back(_load(os.path.join(d, fname)))
-        em, scope = parse_record(self.checker, label, rec)
-        r, p = scope.rows["record"], scope.rows["plugin"]
-        if not self.checker.ok("record", "offer", offer):
-            em.refuse("word-unknown", "(file name)", f"{offer!r} is no word of {self.checker.describe('record', 'offer')}")
+        rid, recname, offer, probe_file, probe_sha256, probe_bytes, pid = row
+        if f"{recname}.{offer}.qualification.json" != fname:
+            raise Refusal("file-name", f"{label}: the command wrote the record as {recname}.{offer}")
         # the probe output the record judged
-        pf = os.path.join(d, r["probe_file"])
-        if os.path.basename(r["probe_file"]) != r["probe_file"] or not os.path.isfile(pf):
-            em.refuse("probe-missing", "probe.file", f"{r['probe_file']}: no such probe output in the set")
+        pf = os.path.join(d, probe_file)
+        if os.path.basename(probe_file) != probe_file or not os.path.isfile(pf):
+            raise Refusal("probe-missing", f"{label}: probe.file: {probe_file}: no such probe output in the set")
         with open(pf, "rb") as f:
             data = f.read()
-        if hashlib.sha256(data).hexdigest() != r["probe_sha256"] or len(data) != r["probe_bytes"]:
-            em.refuse("probe-mismatch", "probe", f"{r['probe_file']} is not the probe output the record names (sha256 or bytes differ)")
-        key = (p["sha256"], p["format"], p["uri"])
+        if hashlib.sha256(data).hexdigest() != probe_sha256 or len(data) != probe_bytes:
+            raise Refusal("probe-mismatch", f"{label}: probe: {probe_file} is not the probe output the record names "
+                          "(sha256 or bytes differ)")
         try:
-            if key not in plugins:
-                plugins[key] = _insert(cur, "plugin", p)
-            pid = plugins[key]
-            rid = _insert_record(cur, scope, pid, dict(set_id=sid, host_class=cls, offer=offer, name=recname))
-            for cell in (k for k in scope.kids if k.table == "cell"):
-                ck = (pid, offer, cls, cell.cols["rate"], cell.cols["quantum"])
+            for rate, quantum in cur.execute("SELECT rate, quantum FROM cell WHERE record_id = ? ORDER BY ord", (rid,)).fetchall():
+                cols = {"rate": rate, "quantum": quantum}
+                ck = (pid, offer, cls, rate, quantum)
                 # one claim per key, offer, class and cell (section 4). The other record stays whole, without the claim.
                 if ck in claims:
                     held, held_tier = claims[ck]
-                    if self._takes_claim(label, tier, held, held_tier, cell.cols):
+                    if self._takes_claim(label, tier, held, held_tier, cols):
                         cur.execute("UPDATE claim SET record_id = ? WHERE plugin_id = ? AND offer = ? AND host_class = ? "
                                     "AND rate = ? AND quantum = ?", (rid,) + ck)
                         claims[ck] = (label, tier)
@@ -322,7 +354,14 @@ def parse_min_domain(items):
     return floors
 
 
-def build_base(records_dir, out, contract_dir, built_from_file=None, classes=None, min_domain=None):
+def build_base(records_dir, out, contract_dir, built_from_file=None, classes=None, min_domain=None, command=None):
+    """The base of the sets of `records_dir` (the classes `classes`, all when None) written to `out`.
+
+    PRE: `command` names the plugin-qualification-db command that writes the records (refused by name otherwise).
+    POST: `out` is a new base at this schema's user_version holding every record of the sets, or a refusal is raised and
+    no file is left."""
+    if not command:
+        raise Refusal("command-absent", "no plugin-qualification-db command was given (--command)")
     floors = parse_min_domain(min_domain)
     sets = walk(records_dir, classes)
     # the contract directory is read first: an absent one is the first refusal
@@ -332,7 +371,7 @@ def build_base(records_dir, out, contract_dir, built_from_file=None, classes=Non
             raise Refusal("contract.domain.absent", f"--min-domain {dom}={floor}: the store checks no domain {dom}")
         if _version_tuple(domains.version[dom]) < _version_tuple(floor):
             raise Refusal("qualification-db.domain-too-old", f"the {dom} domain is at {domains.version[dom]}, below the floor {floor}")
-    writer = Writer(domains, built_from(records_dir, built_from_file))
+    writer = Writer(domains, built_from(records_dir, built_from_file), command, contract_dir)
     writer.build(sets, out)
 
 
@@ -348,6 +387,11 @@ def export_set(ex, set_id):
 
 
 def main(argv):
+    """The command line of the tool.
+
+    PRE: argv holds the options of the module's docstring (argparse refuses others, exit 2).
+    POST: 0 and the base written, or 1 and the refusal printed by name with no file left."""
+    assert isinstance(argv, list), "argv is a list of strings"
     ap = argparse.ArgumentParser(prog="records-db.py", description=__doc__.split("\n\n")[0])
     ap.add_argument("--records", required=True, help="the records/ directory: <class>/<set>/")
     ap.add_argument("--out", required=True, help="the database file to write")
@@ -356,9 +400,10 @@ def main(argv):
     ap.add_argument("--min-domain", action="append", metavar="DOMAIN=VERSION",
                     help="refuse a domain whose info.version is lower (repeatable)")
     ap.add_argument("--class", dest="classes", action="append", help="build only this class (repeatable)")
+    ap.add_argument("--command", required=True, help="the plugin-qualification-db command that writes the records")
     a = ap.parse_args(argv)
     try:
-        build_base(a.records, a.out, a.contract_dir, a.built_from_file, a.classes, a.min_domain)
+        build_base(a.records, a.out, a.contract_dir, a.built_from_file, a.classes, a.min_domain, a.command)
     except Refusal as e:
         print(f"records-db: refused: {e}", file=sys.stderr)
         return 1

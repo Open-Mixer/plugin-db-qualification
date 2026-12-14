@@ -553,6 +553,7 @@ class Rules(Tree):
         self.assertEqual(self.installed(), ["qualification.sqlite", "rpi5/zynthian-vangelis/a.qualification.json",
                                             "rpi5/zynthian-vangelis/provenance.json"])
         self.assertEqual(self.read_args(), ["--records", "records", "--class", "rpi5", "--contract-dir", "/contract/dir",
+                                            "--command", "build/plugin-qualification-db",
                                             "--built-from-file", "BUILT_FROM", "--out",
                                             f"debian/{PKG}/usr/share/omx/qualification/qualification.sqlite"])
         base = self.path("debian", PKG, "usr", "share", "omx", "qualification")

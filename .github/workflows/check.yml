@@ -3,7 +3,7 @@ name: check
 # Every record set under records/ read as plugin-qualify-sync reads it (tools/check-records.py): its provenance names
 # its set and host class, every record has its probe output beside it with the size and SHA-256 it names, a set named
 # for a cell holds only that cell, and nothing else is shipped. The RPM's %check and the release run the same script.
-# tools/sets.py check holds the one package, plugin-qualification-records, to the sets: every class under records/ has
+# tools/sets.py check holds the one package, plugin-qualification-db-base, to the sets: every class under records/ has
 # an architecture (packaging/arch-classes), debian/control and the spec build it for those architectures, and the
 # architectures a tag releases (packaging/release-arches) carry sets.
 
@@ -82,7 +82,7 @@ jobs:
         run: python3 tools/sets.py check
 
   # The reader (libplugin-qualification-db, its command and their tests): built with pkg-config's flags against the
-  # channel's libomx-domain, as a consumer builds it. `make check` builds the fixture stores from schema/qualification.sql.
+  # channel's libomx-contract-domain, as a consumer builds it. `make check` builds the fixture stores from schema/qualification.sql.
   # The Fedora cells the reader builds in: check-matrix's answer, Fedora 45 on x86_64 (rule 11-10, Fedora 45 only).
   cells:
     name: the cells the reader builds in
@@ -124,10 +124,10 @@ jobs:
       # make check puts records through the writer (python3-jsonschema) and reads the owners' domains from the installed
       # contract directory, as the spec's %check does: qualification and machine are plugin-hostd's, probe
       # plugin-hostd-protocol's, plugin-db plugin-db's, hosting omx-clap's (the BuildRequires of
-      # packaging/plugin-qualification-records.spec); the reader's rehash of a user layer from 3 to 4 digests files with
+      # packaging/plugin-qualification-db-base.spec); the reader's rehash of a user layer from 3 to 4 digests files with
       # plugin-db's <plugin-db/pin.h> (plugin-db-devel) over libcrypto (openssl-devel), as the spec's BuildRequires say
       - name: Install the contract loader, the owners' domains and pin.h
-        run: dnf install -y --setopt=install_weak_deps=False libomx-domain-devel plugin-hostd-contract plugin-hostd-protocol-contract plugin-db-contract omx-clap-contract plugin-db-devel openssl-devel
+        run: dnf install -y --setopt=install_weak_deps=False libomx-contract-domain-devel plugin-hostd-contract plugin-hostd-protocol-contract plugin-db-contract omx-clap-contract plugin-db-devel openssl-devel
       - uses: actions/checkout@v4
       # an ordinary run builds against the channel: refuse an omx package from the staging channel
       - name: Every omx package comes from the channel
@@ -147,7 +147,7 @@ jobs:
       - name: The hosting exception ends with omx-clap's hosting domain
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch main https://github.com/Open-Mixer/omx-clap-core.git /tmp/omx-clap
+          git clone --depth 1 --branch main https://github.com/Open-Mixer/omx-clap.git /tmp/omx-clap
           sh tools/hosting-skip-ends.sh /tmp/omx-clap src/pqdb.c
 
   # The layer writer (tools/qualification_db.py put and delete, and the command): its refusals by name. The words are the
@@ -172,7 +172,7 @@ jobs:
       - uses: actions/checkout@v4
         with: {repository: Open-Mixer/plugin-db, path: siblings/plugin-db, fetch-depth: 0}
       - uses: actions/checkout@v4
-        with: {repository: Open-Mixer/omx-clap-core, path: siblings/omx-clap-core, fetch-depth: 0}
+        with: {repository: Open-Mixer/omx-clap, path: siblings/omx-clap-core, fetch-depth: 0}
       - run: sudo apt-get install -y --no-install-recommends python3-jsonschema
       # every test reads the siblings' words: a skip means a sibling was not found where tools/sibling_contract.py
       # reads it (siblings/<repository>), and a run that skips is red
@@ -216,7 +216,7 @@ jobs:
           devel-base: ${{ ((startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && vars.OMX_DEVEL_BASE || '' }}
           staging: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
       - name: Install the contract loader and pin.h the command builds with
-        run: dnf install -y --setopt=install_weak_deps=False libomx-domain-devel plugin-db-devel openssl-devel
+        run: dnf install -y --setopt=install_weak_deps=False libomx-contract-domain-devel plugin-db-devel openssl-devel
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with: {repository: Open-Mixer/plugin-hostd, path: siblings/plugin-hostd, fetch-depth: 0}
@@ -225,7 +225,7 @@ jobs:
       - uses: actions/checkout@v4
         with: {repository: Open-Mixer/plugin-db, path: siblings/plugin-db, fetch-depth: 0}
       - uses: actions/checkout@v4
-        with: {repository: Open-Mixer/omx-clap-core, path: siblings/omx-clap-core, fetch-depth: 0}
+        with: {repository: Open-Mixer/omx-clap, path: siblings/omx-clap-core, fetch-depth: 0}
       - name: The sibling clones are git directories this job may read
         run: git config --global --add safe.directory '*'
       - run: make cmd

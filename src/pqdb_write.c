@@ -13,7 +13,7 @@
 #include <plugin-qualification-db/pqdb.h>
 #include "pqdb_internal.h"
 
-#include <omxcontract/omx_domain.h>
+#include <omx_domain.h>
 #include <sqlite3.h>
 
 #include <ctype.h>

@@ -8,7 +8,7 @@
 Without arguments every set under records/ is checked. A set passes when:
 
 - its provenance.json is plugin-qualify.distributed-provenance/1, names the set and host class of its directory,
-  and the package plugin-db-qualification-<host class>-<set>, and its hostProfile and host classes are words of the
+  and the package plugin-qualification-db-<host class>-<set>, and its hostProfile and host classes are words of the
   `qualification` domain (plugin-hostd's, read from OMX_CONTRACT_PATH, else the installed contract directory);
 - every *.qualification.json is a plugin-qualify.qualification-record/1 with its binary's files and its probe output
   beside it, whose size and SHA-256 are the ones the record names (a record with no verdict for the provenance's
@@ -192,6 +192,11 @@ def summary_problems(summary, set_name, host_class, records):
 
 
 def check_set(path):
+    """The problems of the record set at path, as plugin-qualify-sync reads it, and its number of records.
+    PRE: path is a records/<host class>/<set>/ directory (a missing provenance is a problem, not a raise).
+    POST: (problems, records): every problem one line naming the file and why, an empty list a set that passes; records
+    the number of records the set holds (0 when its provenance cannot be read)."""
+    assert isinstance(path, str) and path, "path names a set's directory"
     problems = []
     path = os.path.normpath(path)
     set_name = os.path.basename(path)
@@ -210,7 +215,7 @@ def check_set(path):
         bad("provenance.json", f"schema is {prov.get('schema')!r}, not {PROVENANCE_SCHEMA}")
     if prov.get("set") != set_name or prov.get("hostClass") != host_class:
         bad("provenance.json", f"names set {prov.get('set')!r} and host class {prov.get('hostClass')!r}, not its directory's")
-    want = f"plugin-db-qualification-{host_class}-{set_name}"
+    want = f"plugin-qualification-db-{host_class}-{set_name}"
     if (prov.get("package") or {}).get("name") != want:
         bad("provenance.json", f"names the package {(prov.get('package') or {}).get('name')!r}, not {want}")
     host = prov.get("hostProfile")

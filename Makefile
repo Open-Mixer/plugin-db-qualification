@@ -6,7 +6,7 @@
 # them, runs the reader's tests against fixture stores built from schema/qualification.sql, and the writer's tests: its
 # pre and post conditions, and the parity of the C writer with tools/qualification_db.py over a record set of each class.
 #
-# SQLITE_* and DOMAIN_* are the compile and link flags of sqlite3 (3.37.0 or later) and libomx-domain; they default
+# SQLITE_* and DOMAIN_* are the compile and link flags of sqlite3 (3.37.0 or later) and libomx-contract-domain; they default
 # to what pkg-config says.
 
 CC       ?= cc
@@ -22,13 +22,13 @@ MANDIR   ?= $(DATADIR)/man
 DESTDIR  ?=
 SQLITE_CFLAGS ?= $(shell pkg-config --cflags sqlite3)
 SQLITE_LIBS   ?= $(shell pkg-config --libs sqlite3)
-DOMAIN_CFLAGS ?= $(shell pkg-config --cflags libomx-domain)
-DOMAIN_LIBS   ?= $(shell pkg-config --libs libomx-domain)
+DOMAIN_CFLAGS ?= $(shell pkg-config --cflags omx-contract-domain)
+DOMAIN_LIBS   ?= $(shell pkg-config --libs omx-contract-domain)
 # <plugin-db/pin.h>: the digest of a file, which the migration from 3 to 4 rehashes installed files with (spec 3.8)
 PIN_CFLAGS    ?= $(shell pkg-config --cflags plugin-db)
 PIN_LIBS      ?= $(shell pkg-config --libs libcrypto)
-# the contract directory libomx-domain was built for: omx_domain_open() reads it, and the scope tests redirect it
-CONTRACTDIR   ?= $(shell pkg-config --variable=contractdir libomx-domain)
+# the contract directory libomx-contract-domain was built for: omx_domain_open() reads it, and the scope tests redirect it
+CONTRACTDIR   ?= $(shell pkg-config --variable=contractdir omx-contract-domain)
 VERSION  ?= $(shell sed -n '1s/^[^(]*(\([^)]*\)).*/\1/p' debian/changelog)
 
 SONAME  := libplugin-qualification-db.so.0

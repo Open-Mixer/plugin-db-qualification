@@ -196,6 +196,7 @@ def check_set(path):
     PRE: path is a records/<host class>/<set>/ directory (a missing provenance is a problem, not a raise).
     POST: (problems, records): every problem one line naming the file and why, an empty list a set that passes; records
     the number of records the set holds (0 when its provenance cannot be read)."""
+    assert isinstance(path, str) and path, "path names a set's directory"
     problems = []
     path = os.path.normpath(path)
     set_name = os.path.basename(path)

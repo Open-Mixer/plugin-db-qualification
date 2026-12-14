@@ -23,6 +23,7 @@ def main(template, meta, dst, run, sha, measured):
     PRE: meta holds installed.txt naming every HOST package, and plugin-packages.tsv; template is a provenance JSON.
     POST: dst holds the template with the host and plugin packages, the run, its source sha and the measured records;
     a HOST package missing from installed.txt exits by name with nothing written."""
+    assert os.path.isdir(meta) and os.path.isfile(template), "meta is the Job's metadata directory, template a file"
     d = json.load(open(template, encoding="utf-8"))
     installed = {}
     for line in open(os.path.join(meta, "installed.txt"), encoding="utf-8"):

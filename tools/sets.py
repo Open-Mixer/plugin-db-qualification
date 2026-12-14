@@ -62,6 +62,7 @@ def upgrade_path(forms, field, value):
     PRE: forms is UPGRADE_PATH_DEB or UPGRADE_PATH_RPM, field a relation field's name, value its text.
     POST: the one package named when value is that field's upgrade-path form and names no package of this source; None
     for any other relation."""
+    assert forms in (UPGRADE_PATH_DEB, UPGRADE_PATH_RPM) and isinstance(value, str), "the forms of one format and a field's text"
     m = re.fullmatch(forms[field], value.strip()) if field in forms else None
     return m.group(1) if m and m.group(1) not in DEB_PACKAGES + RPM_PACKAGES else None
 ARCH_CLASSES = os.path.join("packaging", "arch-classes")
@@ -308,6 +309,7 @@ def problems(root):
     PRE: root is a checkout of this tree (an unreadable packaging/arch-classes or release-arches is one problem).
     POST: one line per problem, naming the file and the rule; an empty list is a tree whose package, architectures and
     sets agree, with no relation but the records package's upgrade path."""
+    assert os.path.isdir(root), "root is a checkout of this tree"
     out = []
     try:
         lines = arch_classes(root)

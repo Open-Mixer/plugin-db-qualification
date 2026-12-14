@@ -7,7 +7,7 @@
 
 The packages of this source carry no Provides, Replaces, Breaks or Conflicts (Debian) and no Provides, Obsoletes or
 Conflicts (RPM): not on each other, not on the names the records were published under before, one package per set
-(plugin-db-qualification-<class>-<set>, omx-qualification-<class>-<set>). Those names are pruned from the channel, not
+(plugin-qualification-db-<class>-<set>, omx-qualification-<class>-<set>). Those names are pruned from the channel, not
 taken over in code. A package states its dependencies with no version written by hand (tools/test_sets.py,
 Dependencies); debian/rules writes no substvar and the spec has no generated block.
 """
@@ -17,7 +17,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-OLD_NAMES = re.compile(r"(plugin-db-qualification|omx-qualification)-(x86-64|rpi5)\b")
+OLD_NAMES = re.compile(r"(plugin-qualification-db|omx-qualification)-(x86-64|rpi5)\b")
 DEB_FIELDS = ("Provides", "Replaces", "Breaks", "Conflicts")
 RPM_FIELDS = ("Provides", "Obsoletes", "Conflicts")
 
@@ -38,12 +38,12 @@ class NoRelations(unittest.TestCase):
         self.assertEqual(found, [])
 
     def test_the_spec_has_no_relation_line(self):
-        found = [l for l in read("packaging", "plugin-qualification-records.spec").split("\n")
+        found = [l for l in read("packaging", "plugin-qualification-db-base.spec").split("\n")
                  if re.match(rf"({'|'.join(RPM_FIELDS)}):", l)]
         self.assertEqual(found, [])
 
     def test_no_old_per_set_name_is_named_in_the_packaging(self):
-        for path in (("debian", "control"), ("packaging", "plugin-qualification-records.spec")):
+        for path in (("debian", "control"), ("packaging", "plugin-qualification-db-base.spec")):
             self.assertIsNone(OLD_NAMES.search(read(*path)), "/".join(path))
 
     def test_debian_rules_writes_no_substvar(self):

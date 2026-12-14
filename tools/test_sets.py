@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
-"""tools/sets.py: the one package, plugin-qualification-records, per architecture, held to packaging/arch-classes,
+"""tools/sets.py: the one package, plugin-qualification-db-base, per architecture, held to packaging/arch-classes,
 packaging/release-arches, debian/, the spec and records/; debian/rules' install step per architecture;
 the workflows' outputs; and the install-and-sync proof (tools/prove-set.sh), installed once and run once per set.
 
@@ -48,7 +48,7 @@ def tearDownModule():
     os.environ.pop("OMX_CONTRACT_PATH", None)
     _DOMAIN.pop().cleanup()
 
-PKG = "plugin-qualification-records"
+PKG = "plugin-qualification-db-base"
 # the reader's packages beside the records package (this repository's qualification store spec, section 7)
 DEB_NAMES = [PKG, "libplugin-qualification-db0", "libplugin-qualification-db-dev", "plugin-qualification-db",
              "plugin-qualification-db-schema", "plugin-qualification-db-write"]
@@ -383,7 +383,7 @@ class Import(Tree):
         self.assertIn("notes.txt", self.refused("file-other"))
 
     def test_an_unmeasured_record_is_left_out_by_name(self):
-        # plugin-qualify#141, ruled 2026-11-23: an unmeasured record never applies; the import leaves it out and says so,
+        # plugin-qualification#141, ruled 2026-11-23: an unmeasured record never applies; the import leaves it out and says so,
         # as plugin-qualify-records-package does (records.left.unmeasured), and the set is imported without it
         with open(os.path.join(self.out, "x.unmeasured.json"), "w") as f:
             f.write("{}")
@@ -496,9 +496,9 @@ class Dependencies(Tree):
             self.assertEqual(hand_written_versions(self.read_file(rel)), [], rel)
         self.edit(SPEC, "Recommends: plugin-qualify\n", "Recommends: plugin-qualify >= 0.21.0\n")
         self.assertEqual(hand_written_versions(self.read_file(SPEC)), ["plugin-qualify >= 0.21.0"])
-        # Build-Depends and the -dev package's Depends both name libomx-domain-dev: both floors are named
-        self.edit("debian/control", "libomx-domain-dev,", "libomx-domain-dev (>= 3.20.0),")
-        self.assertEqual(hand_written_versions(self.read_file("debian/control")), ["libomx-domain-dev (>= 3.20.0)"] * 2)
+        # Build-Depends and the -dev package's Depends both name libomx-contract-domain-dev: both floors are named
+        self.edit("debian/control", "libomx-contract-domain-dev,", "libomx-contract-domain-dev (>= 3.20.0),")
+        self.assertEqual(hand_written_versions(self.read_file("debian/control")), ["libomx-contract-domain-dev (>= 3.20.0)"] * 2)
 
 
 # kept: third-party. sqlite 3.37.0 is the first with STRICT tables, an API fact of sqlite, not an OpenMixer release

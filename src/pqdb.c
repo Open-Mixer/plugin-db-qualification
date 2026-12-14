@@ -8,7 +8,7 @@
 #include "pqdb_record.h"
 #include "pqdb_sql.h"   /* PQDB_DDL and the migrations, generated from schema/ by the Makefile */
 
-#include <omxcontract/omx_domain.h>
+#include <omx_domain.h>
 #include <sqlite3.h>
 #include <plugin-db/pin.h>   /* the digest of a file, elf-load/1 and file/1: the rehash of 3 to 4 */
 

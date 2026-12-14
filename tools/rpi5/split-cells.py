@@ -95,7 +95,7 @@ def split(rec, cell):
 def provenance(prov, name, cell):
     new = copy.deepcopy(prov)
     new["set"] = name
-    new["package"]["name"] = f"plugin-db-qualification-{prov['hostClass']}-{name}"
+    new["package"]["name"] = f"plugin-qualification-db-{prov['hostClass']}-{name}"
     new["grid"] = f"{cell[0]}/{cell[1]}"
     return new
 

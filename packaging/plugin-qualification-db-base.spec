@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
 #
-# The RPM side of the records: one package, plugin-qualification-records, per architecture, the same package the
+# The RPM side of the records: one package, plugin-qualification-db-base, per architecture, the same package the
 # Debian side builds from debian/. It carries every set of the machine classes packaging/arch-classes gives its
 # architecture, at /usr/share/omx/qualification/<class>/<set>/; plugin-qualify-sync chooses the set of the machine's
 # class and cell. A set is per machine class, per sample rate and per quantum (fedora44-48000-512). The version is
@@ -20,21 +20,24 @@
 %global debug_package %{nil}
 %global qual_dir %{_datadir}/omx/qualification
 
-Name: plugin-qualification-records
+Name: plugin-qualification-db-base
 Version: 0.1.14
 Release: 2026112803%{?dist}
 Summary: The qualification layer of plugin-db: records of OpenMixer plugin sets
+# the upgrade path from plugin-qualification-records (omx-contract docs/naming.md, rule 6): it goes in the next release
+Obsoletes: plugin-qualification-records < %{version}-%{release}
+Provides: plugin-qualification-records = %{version}-%{release}
 License: GPL-3.0-or-later
-URL: https://github.com/Open-Mixer/plugin-db-qualification
+URL: https://github.com/Open-Mixer/plugin-qualification-db
 Source0: %{name}-%{version}.tar.gz
 ExclusiveArch: x86_64 aarch64
 
 # tools/sets.py in %%install and the record check in %%check
 BuildRequires: python3
-# the reader (the Makefile): sqlite 3.37.0 is the first with STRICT tables; libomx-domain is the contract loader
+# the reader (the Makefile): sqlite 3.37.0 is the first with STRICT tables; libomx-contract-domain is the contract loader
 BuildRequires: gcc make pkgconfig binutils
 BuildRequires: sqlite-devel >= 3.37.0
-BuildRequires: libomx-domain-devel
+BuildRequires: libomx-contract-domain-devel
 # <plugin-db/pin.h>: the rehash of a user layer from 3 to 4 (spec section 3.8)
 BuildRequires: plugin-db-devel
 BuildRequires: pkgconfig(libcrypto)
@@ -49,7 +52,7 @@ BuildRequires: omx-clap-contract
 # the sync that reads the records, a weak dependency: the records are inert data without it, and plugin-qualify builds
 # on plugin-hostd, which builds on this source's reader, so a hard one would make the records uninstallable until a
 # later layer of the wave is published (the staged install check of a merge to devel)
-Recommends: plugin-qualify
+Recommends: plugin-qualification
 
 %description
 The qualification layer of the plugin database: the plugin-qualify records of
@@ -74,7 +77,7 @@ Requires: sqlite-libs >= 3.37.0
 
 %description -n libplugin-qualification-db
 The C library that reads the qualification store: the base database of
-plugin-qualification-records and a user layer, merged by whole record, with
+plugin-qualification-db-base and a user layer, merged by whole record, with
 every word column checked against the contract domains that own its words.
 It reads figures at start-up, never in a real-time path. It is also the
 store's writer: pqdb_put, pqdb_put_no_figures and pqdb_delete, one
@@ -148,7 +151,7 @@ done > records.files
 # (the contract packages of BuildRequires) and its commit is BUILT_FROM's (git archive substituted it); its records go in
 # through the command %%build made (plugin-qualification-db put --base, the C writer)
 classes=$(python3 tools/sets.py list rpm %{_target_cpu} | cut -d' ' -f1 | sort -u | sed 's/^/--class /')
-python3 tools/records-db.py --records records $classes --contract-dir "$(pkg-config --variable=contractdir libomx-domain)" \
+python3 tools/records-db.py --records records $classes --contract-dir "$(pkg-config --variable=contractdir omx-contract-domain)" \
     --command build/plugin-qualification-db --built-from-file BUILT_FROM --out %{buildroot}%{qual_dir}/qualification.sqlite
 echo "%{qual_dir}/qualification.sqlite" >> records.files
 %make_install PREFIX=%{_prefix} LIBDIR=%{_libdir}

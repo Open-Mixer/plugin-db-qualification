@@ -22,7 +22,7 @@ def read(rel):
 
 class Packaging(unittest.TestCase):
     def test_the_spec_builds_against_plugin_hostd_contract(self):
-        spec = read("packaging/plugin-qualification-records.spec").split("%changelog")[0]
+        spec = read("packaging/plugin-qualification-db-base.spec").split("%changelog")[0]
         self.assertRegex(spec, re.compile(r"^BuildRequires: plugin-hostd-contract$", re.M))
         self.assertNotIn("plugin-qualify-contract", spec)
 
@@ -33,7 +33,7 @@ class Packaging(unittest.TestCase):
         self.assertNotIn("plugin-qualify-contract", control)
 
     def test_no_relation_stands_for_the_old_package(self):
-        for rel in ("packaging/plugin-qualification-records.spec", "debian/control", "debian/rules", "tools/sets.py"):
+        for rel in ("packaging/plugin-qualification-db-base.spec", "debian/control", "debian/rules", "tools/sets.py"):
             for line in read(rel).splitlines():
                 if re.match(r"^\s*(Breaks|Replaces|Conflicts|Provides|Obsoletes):", line):
                     self.assertNotIn("qualify-contract", line, rel)

@@ -40,7 +40,7 @@ def main(template, meta, dst, run, sha, measured):
         "board": f"{cpu} (x86_64, 8 cores, 16 threads), a real machine: cluster node h2, in a Kubernetes pod limited to 3 CPUs",
         "kernel": f"{kernel} (PREEMPT_DYNAMIC)",
         "measured": measured,
-        "sources": {f"plugin-db-qualification tools/fedora44 (Job), records branch records/fedora44/{run}": sha},
+        "sources": {f"plugin-qualification-db tools/fedora44 (Job), records branch records/fedora44/{run}": sha},
         "packages": packages,
     })
     with open(dst, "w", encoding="utf-8") as f:

@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
-"""The records package, plugin-qualification-records, per architecture (beside the reader's three packages): which sets each architecture carries,
+"""The records package, plugin-qualification-db-base, per architecture (beside the reader's three packages): which sets each architecture carries,
 and which architectures a tag releases. The workflows,
 debian/rules and the spec read all of it from here.
 
@@ -39,7 +39,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PACKAGE = "plugin-qualification-records"
+PACKAGE = "plugin-qualification-db-base"
 # The source package's binary packages, exactly (this repository's qualification store spec, section 7): the records
 # package, which this tool builds the sets of, and the reader's library, its development files and its command, the DDL
 # (plugin-qualification-db-schema) and the layer writer (plugin-qualification-db-write). A package, or a
@@ -213,7 +213,7 @@ class ImportRefused(Refused):
 def import_set(root, cls, set_, out, provenance=None):
     """A `plugin-qualify --out` directory into records/<cls>/<set_>/: its *.qualification.json and *.probe.json files, byte
     for byte, and the provenance given. An *.unmeasured.json is left out and named in `left` (an unmeasured record never
-    applies; owner ruling on plugin-qualify#141, 2026-11-23). Refused by name, and then nothing is written (a set that
+    applies; owner ruling on plugin-qualification#141, 2026-11-23). Refused by name, and then nothing is written (a set that
     fails the records check is removed again): file-other, class-unknown, set-exists, dir-absent, dir-empty, probe-missing,
     qualification-missing, set-check-failed. Returns the number of records and the names left out."""
     if cls not in {line["class"] for line in arch_classes(root)}:

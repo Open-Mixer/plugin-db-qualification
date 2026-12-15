@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
 #
-# The reader of the qualification store: libplugin-qualification-db.so.0, its command plugin-qualification-db and
-# plugin-qualification-db.pc (this repository's qualification store spec, sections 6 and 7). `make check` builds them
-# and runs the reader's tests against fixture stores built from schema/qualification.sql.
+# The reader and writer of the qualification store: libplugin-qualification-db.so.0, its command plugin-qualification-db
+# and plugin-qualification-db.pc (this repository's qualification store spec, sections 6, 6.1 and 7). `make check` builds
+# them, runs the reader's tests against fixture stores built from schema/qualification.sql, and the writer's tests: its
+# pre and post conditions, and the parity of the C writer with tools/qualification_db.py over a record set of each class.
 #
 # SQLITE_* and DOMAIN_* are the compile and link flags of sqlite3 (3.37.0 or later) and libomx-domain; they default
 # to what pkg-config says.
@@ -124,6 +125,8 @@ check: $(BUILD)/test_reader $(BUILD)/plugin-qualification-db $(BUILD)/shim.so $(
 	sh test/test_pool_round_trip.sh $(BUILD)/test_reader $(CONTRACTDIR)
 	sh test/test_no_figures.sh $(BUILD)/test_reader $(CONTRACTDIR)
 	sh test/test_scheme_round_trip.sh $(BUILD)/plugin-qualification-db $(CONTRACTDIR)
+	python3 test/test_writer.py $(BUILD)/plugin-qualification-db $(CONTRACTDIR)
+	python3 test/test_writer_parity.py $(BUILD)/plugin-qualification-db $(CONTRACTDIR)
 	sh test/test_rehash.sh $(BUILD)/test_reader $(CONTRACTDIR) $(BUILD)/pin_digest
 	sh test/test_record_map.sh
 	sh test/test_writer_parity.sh $(abspath $(BUILD)/$(SONAME)) $(abspath $(BUILD)/plugin-qualification-db) $(CONTRACTDIR)

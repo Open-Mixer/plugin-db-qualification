@@ -24,6 +24,13 @@ static void usage(void)
         "           --pkg-distro D --pkg-arch A] [--binary-path P] [--layer user|base] [--records] --json [common options]\n"
         "       plugin-qualification-db counts [--layer user|base] --json [common options]\n"
         "       plugin-qualification-db check [common options]\n"
+        "       plugin-qualification-db put --scope user|system --offer WORD --host-class WORD [writer options] < record\n"
+        "       plugin-qualification-db put --base FILE --set CLASS/SET [--contract-dir DIR] FILE-NAME... < records\n"
+        "       plugin-qualification-db delete --scope user|system --sha256 H --format F --uri U --offer O --host-class C\n"
+        "           [writer options]\n"
+        "       plugin-qualification-db no-figures --scope user|system --format F --uri U --host H --reason WORD\n"
+        "           --file PATH=SHA256 ... [--at TIME] [writer options]\n"
+        "writer options: --root DIR (the directory of the layer file, in place of the scope's) --contract-dir DIR\n"
         "common options: --base PATH --user PATH --contract-dir DIR | --scope user|system\n"
         "  (absent: PLUGIN_QUALIFICATION_DB_BASE, PLUGIN_QUALIFICATION_DB_USER, OMX_CONTRACT_PATH, then the installed\n"
         "  places; --user '' reads no user layer; --scope opens the production places of that scope and takes neither\n"
@@ -218,6 +225,7 @@ static void writer_usage(void)
 {
     fprintf(stderr,
         "usage: plugin-qualification-db put --scope user|system --offer WORD --host-class WORD   (the record on standard input)\n"
+        "       plugin-qualification-db put --base FILE --set CLASS/SET FILE-NAME ...   (BUILD ONLY: the records on standard input)\n"
         "       plugin-qualification-db delete --scope user|system --sha256 H --format F --uri U --offer WORD --host-class WORD\n"
         "       plugin-qualification-db no-figures --scope user|system --format F --uri U --host WORD --reason WORD\n"
         "           --file PATH=SHA256 ... [--at ISO-8601]\n"
@@ -264,6 +272,117 @@ static char *read_all(FILE *f, size_t *len)
     return b;
 }
 
+/** The next JSON document of a stream of them, by brackets and strings (the documents themselves are parsed by the
+ * library).
+ * PRE: p <= end; start and stop given.
+ * POST: 1 and [*start, *stop) one document that opens with '{' or '[' and closes; 0 at the end of the stream (only white
+ * space left); -1 a document that does not close, or opens with neither. */
+static int next_document(const char *p, const char *end, const char **start, const char **stop)
+{
+    int depth = 0, str = 0;
+    OMXC_PRE(p && end && p <= end && start && stop);
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r'))
+        p++;
+    if (p == end)
+        return 0;
+    *start = p;
+    if (*p != '{' && *p != '[')
+        return -1;
+    for (; p < end; p++) {
+        if (str) {
+            if (*p == '\\') p++;
+            else if (*p == '"') str = 0;
+            continue;
+        }
+        if (*p == '"') str = 1;
+        else if (*p == '{' || *p == '[') depth++;
+        else if ((*p == '}' || *p == ']') && --depth == 0) {
+            *stop = p + 1;
+            OMXC_POST(*start < *stop && *stop <= end);
+            return 1;
+        }
+    }
+    return -1;
+}
+
+/** put --base: the records of one set, one JSON document each on standard input in the order of their file names, into
+ * a base being built (pqdb_put_base; tools/records-db.py).
+ * PRE: base and set given; names holds n >= 0 file names; cdir NULL or a contract directory.
+ * POST: 0 the records in the base; 1 a refusal (the line names the record as CLASS/SET/FILE-NAME); 2 a usage error. */
+static int put_base_main(const char *base, const char *set, int n, char **names, const char *cdir)
+{
+    char setclass[256], *in = NULL, **docs = NULL, **stems = NULL;
+    const char *slash, **offers = NULL, *p, *start = NULL, *stop = NULL;
+    size_t len = 0;
+    int got = 0, rc = 1, at = -1;
+    pqdb_error err = { NULL, "" };
+    OMXC_PRE(base && set && n >= 0 && (n == 0 || names));
+    if (!(slash = strchr(set, '/')) || slash == set || !slash[1] || (size_t)(slash - set) >= sizeof setclass) {
+        fprintf(stderr, "plugin-qualification-db: put --base takes --set CLASS/SET\n");
+        EXIT_POST(2);
+    }
+    snprintf(setclass, sizeof setclass, "%.*s", (int)(slash - set), set);
+    docs = calloc((size_t)n + 1, sizeof *docs);
+    stems = calloc((size_t)n + 1, sizeof *stems);
+    offers = calloc((size_t)n + 1, sizeof *offers);
+    if (!docs || !stems || !offers || !(in = read_all(stdin, &len))) {
+        err.code = "qualification-db.file-unreadable";
+        snprintf(err.message, sizeof err.message, "standard input: unreadable");
+        rc = refused(&err);
+        goto out;
+    }
+    if (memchr(in, 0, len)) {
+        err.code = "qualification-db.file-unreadable";
+        snprintf(err.message, sizeof err.message, "standard input: a NUL byte");
+        rc = refused(&err);
+        goto out;
+    }
+    for (p = in; ; p = stop) {
+        int r = next_document(p, in + len, &start, &stop);
+        if (r == 0) break;
+        if (r < 0 || got >= n) {
+            err.code = "qualification-db.file-unreadable";
+            snprintf(err.message, sizeof err.message, "standard input: %s",
+                     r < 0 ? "a document that does not close, or is no object" : "more documents than file names");
+            rc = refused(&err);
+            goto out;
+        }
+        if (!(docs[got] = strndup(start, (size_t)(stop - start)))) { fprintf(stderr, "out of memory\n"); goto out; }
+        got++;
+    }
+    if (got != n) {
+        err.code = "qualification-db.file-unreadable";
+        snprintf(err.message, sizeof err.message, "standard input: %d documents for %d file names", got, n);
+        rc = refused(&err);
+        goto out;
+    }
+    for (int i = 0; i < n; i++) {
+        /* <name>.<offer>.qualification.json: the offer is the last dotted word before the suffix */
+        static const char suffix[] = ".qualification.json";
+        size_t fl = strlen(names[i]), sl = sizeof suffix - 1;
+        char *dot;
+        if (strchr(names[i], '/') || fl <= sl || strcmp(names[i] + fl - sl, suffix) != 0 ||
+            !(stems[i] = strndup(names[i], fl - sl)) || !(dot = strrchr(stems[i], '.')) || dot == stems[i] || !dot[1]) {
+            err.code = "qualification-db.file-name";
+            snprintf(err.message, sizeof err.message, "%s/%s: the name is <name>.<offer>.qualification.json", set, names[i]);
+            rc = refused(&err);
+            goto out;
+        }
+        *dot = 0;
+        offers[i] = dot + 1;
+    }
+    rc = pqdb_put_base(base, setclass, slash + 1, cdir, n, (const char *const *)docs, (const char *const *)stems, offers,
+                       &at, &err) == 0 ? 0 : refused(&err);
+out:
+    for (int i = 0; docs && i < n; i++) free(docs[i]);
+    for (int i = 0; stems && i < n; i++) free(stems[i]);
+    free(docs);
+    free(stems);
+    free(offers);
+    free(in);
+    EXIT_POST(rc);
+}
+
 /** The writer verbs.
  * PRE: argc >= 2 and argv[1] is put, delete or no-figures.
  * POST: the verb done through pqdb_put / pqdb_delete / pqdb_put_no_figures, exit 0; a refusal 1; a usage error 2
@@ -273,11 +392,11 @@ static int writer_main(int argc, char **argv)
     OMXC_PRE(argc >= 2 && argv && argv[1] && (strcmp(argv[1], "put") == 0 || strcmp(argv[1], "delete") == 0 ||
                                              strcmp(argv[1], "no-figures") == 0));
     const char *verb = argv[1], *scope = NULL, *offer = NULL, *cls = NULL, *root = NULL, *cdir = NULL, *sha = NULL;
-    const char *format = NULL, *uri = NULL, *host = NULL, *reason = "", *at = NULL;
+    const char *format = NULL, *uri = NULL, *host = NULL, *reason = "", *at = NULL, *base = NULL, *set = NULL;
     const char *paths[WRITER_FILES_MAX], *shas[WRITER_FILES_MAX];
-    char *fileargs[WRITER_FILES_MAX];
+    char *fileargs[WRITER_FILES_MAX], *names[WRITER_FILES_MAX];
     char layer[4200], now[32];
-    int nfiles = 0, is_put = strcmp(verb, "put") == 0, is_del = strcmp(verb, "delete") == 0, rc;
+    int nfiles = 0, nnames = 0, is_put = strcmp(verb, "put") == 0, is_del = strcmp(verb, "delete") == 0, rc;
     pqdb_place place = { NULL, NULL };
     pqdb_error err = { NULL, "" };
     pqdb_scope sc;
@@ -288,6 +407,8 @@ static int writer_main(int argc, char **argv)
         else if (strcmp(a, "--contract-dir") == 0) target = &cdir;
         else if (strcmp(a, "--offer") == 0 && (is_put || is_del)) target = &offer;
         else if (strcmp(a, "--host-class") == 0 && (is_put || is_del)) target = &cls;
+        else if (strcmp(a, "--base") == 0 && is_put) target = &base;
+        else if (strcmp(a, "--set") == 0 && is_put) target = &set;
         else if (strcmp(a, "--sha256") == 0 && is_del) target = &sha;
         else if (strcmp(a, "--format") == 0 && !is_put) target = &format;
         else if (strcmp(a, "--uri") == 0 && !is_put) target = &uri;
@@ -299,10 +420,24 @@ static int writer_main(int argc, char **argv)
             if (nfiles >= WRITER_FILES_MAX) { fprintf(stderr, "more than %d --file\n", WRITER_FILES_MAX); EXIT_POST(2); }
             fileargs[nfiles++] = argv[i];
             continue;
+        } else if (is_put && a[0] != '-') {   /* put --base: the records' file names */
+            if (nnames >= WRITER_FILES_MAX) { fprintf(stderr, "more than %d file names\n", WRITER_FILES_MAX); EXIT_POST(2); }
+            names[nnames++] = argv[i];
+            continue;
         } else { writer_usage(); EXIT_POST(2); }
         if (++i >= argc) { writer_usage(); EXIT_POST(2); }
         *target = argv[i];
     }
+    if (!cdir) cdir = getenv("OMX_CONTRACT_PATH");
+    if (base || set) {
+        if (!base || !set || scope || offer || cls || root) {
+            fprintf(stderr, "plugin-qualification-db: put --base takes --set CLASS/SET and the records' file names, and no "
+                    "--scope, --offer, --host-class or --root\n");
+            EXIT_POST(2);
+        }
+        EXIT_POST(put_base_main(base, set, nnames, names, cdir && *cdir ? cdir : NULL));
+    }
+    if (nnames) { writer_usage(); EXIT_POST(2); }
     if (!scope || (strcmp(scope, "user") != 0 && strcmp(scope, "system") != 0)) { writer_usage(); EXIT_POST(2); }
     if ((is_put || is_del) && (!offer || !cls)) { writer_usage(); EXIT_POST(2); }
     if (is_del && (!sha || !format || !uri)) { writer_usage(); EXIT_POST(2); }
@@ -312,7 +447,6 @@ static int writer_main(int argc, char **argv)
         if (snprintf(layer, sizeof layer, "%s/" LAYER_FILE, root) >= (int)sizeof layer) { fprintf(stderr, "--root: too long\n"); EXIT_POST(2); }
         place.layer = layer;
     }
-    if (!cdir) cdir = getenv("OMX_CONTRACT_PATH");
     if (cdir && *cdir) place.contract_dir = cdir;
     if (is_put) {
         size_t len = 0;

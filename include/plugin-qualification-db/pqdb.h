@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com> */
 /** @file
- * The qualification store's reader (this repository's qualification store spec, section 6).
+ * The qualification store's reader and writer (this repository's qualification store spec, sections 6 and 6.1).
  *
  * NEVER IN A REAL-TIME PATH. Every function here allocates, reads files and takes locks. A program reads a plugin's
  * figures when the plugin is added, outside its audio thread, and copies them. A handle is used by one thread at a
@@ -199,6 +199,22 @@ int  pqdb_put(pqdb_scope scope, const pqdb_place *place, const char *offer, cons
    kept. */
 int  pqdb_delete(pqdb_scope scope, const pqdb_place *place, const char *sha256, const char *format, const char *uri,
                  const char *offer, const char *host_class, pqdb_error *err);
+
+/** BUILD ONLY (tools/records-db.py): the `n` records of one set into a base being built, in ONE transaction, in their
+   order. records[i] is a qualification record (JSON) whose file in the set is <names[i]>.<offers[i]>.qualification.json;
+   it is held under the set (set_class, set_name) the base already holds, as the base holds it. No record is replaced,
+   no claim is written and no word of the store: the builder settles the claims between sets and writes the words.
+   PRE: base, set_class and set_name given; n >= 0, and records, names and offers given (n strings each) when n >= 1
+   (checked). A base that is no base, a set it does not hold, a word outside the installed domains or a record that is
+   not a record are refusals, below, not a broken PRE.
+   POST: 0 and the n records in the base in their order; or a refusal and the base as it was, *refused_at (may be NULL)
+   the index of the record refused (-1 when none was), and err->message naming it as <set_class>/<set_name>/<file name>:
+   the refusals of pqdb_put, and qualification-db.not-a-base (store_info does not say a base, or a user_version neither 0
+   nor PQDB_SCHEMA_VERSION), qualification-db.set-absent (the base holds no such set). Added at 0.1.15; the soname is
+   kept. */
+int  pqdb_put_base(const char *base, const char *set_class, const char *set_name, const char *contract_dir, int n,
+                   const char *const *records, const char *const *names, const char *const *offers, int *refused_at,
+                   pqdb_error *err);
 
 #ifdef __cplusplus
 }

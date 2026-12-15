@@ -44,7 +44,9 @@ enum { S_OK = 0, S_UNREADABLE = -1, S_NOT_A_STORE = -2, S_SCHEMA_MISMATCH = -3, 
        /* the record's own refusals (section 3.5, 3.7), by the names its Python twin gives them */
        S_FIELD_UNMAPPED = -17, S_FIELD_ABSENT = -18, S_EMPTY_OBJECT = -19, S_ARRAY_EMPTY = -20, S_FILE_SCHEME = -21,
        S_PATH_ABSOLUTE = -22, S_FILES_DUPLICATE = -23, S_BINARY_NOT_IN_FILES = -24, S_KEY_NOT_THE_BINARY = -25,
-       S_FILE_NAME = -26, S_FILE_UNREADABLE = -27, S_LAST = S_FILE_UNREADABLE };
+       S_FILE_NAME = -26, S_FILE_UNREADABLE = -27,
+       /* the build of a base (pqdb_put_base) */
+       S_SET_ABSENT = -28, S_NOT_A_BASE = -29, S_LAST = S_NOT_A_BASE };
 static const char *const CODES[] = {
     NULL, "qualification-db.unreadable", "qualification-db.not-a-store",
     "qualification-db.schema-mismatch", "qualification-db.schema-other", "qualification-db.domain-too-old",
@@ -54,7 +56,8 @@ static const char *const CODES[] = {
     "qualification-db.schema-refused", "qualification-db.field-unmapped", "qualification-db.field-absent",
     "qualification-db.empty-object", "qualification-db.array-empty", "qualification-db.file-scheme-unknown",
     "qualification-db.path-absolute", "qualification-db.files-duplicate", "qualification-db.binary-not-in-files",
-    "qualification-db.key-not-the-binary", "qualification-db.file-name", "qualification-db.file-unreadable" };
+    "qualification-db.key-not-the-binary", "qualification-db.file-name", "qualification-db.file-unreadable",
+    "qualification-db.set-absent", "qualification-db.not-a-base" };
 
 /* what a layer's file (or its -wal) was when the handle opened it, so pqdb_changed can tell it is another */
 typedef struct { int present; dev_t dev; ino_t ino; off_t size; struct timespec mtime; } stamp;
@@ -3079,6 +3082,62 @@ static int insert_tree(sqlite3 *h, prow *r, const plinks *parent, pqdb_error *er
     return S_OK;
 }
 
+/** The plugin row of a key (sha256, format, uri): the one the store holds, or a new one (the Python's _plugin).
+ * PRE: h in a write transaction; plugin a plugin row holding sha256, format and uri; pid and had given.
+ * POST: S_OK, *pid > 0 the plugin's id and *had 1 when the store held it (0: inserted now), h still in the transaction;
+ * or a refusal. */
+static int plugin_of(sqlite3 *h, const prow *plugin, sqlite3_int64 *pid, int *had, pqdb_error *err)
+{
+    sqlite3_stmt *st = NULL;
+    int s;
+    OMXC_PRE(IN_WRITE_TXN(h) && plugin && pid && had && prow_get(plugin, "sha256") && prow_get(plugin, "format") &&
+             prow_get(plugin, "uri"));
+    *had = 0;
+    if (sqlite3_prepare_v2(h, "SELECT plugin_id FROM plugin WHERE sha256 = ? AND format = ? AND uri = ?", -1, &st, NULL) != SQLITE_OK)
+        return fail(err, S_SCHEMA_REFUSED, "record: %s", sqlite3_errmsg(h));
+    bind_col(st, 1, prow_get(plugin, "sha256")); bind_col(st, 2, prow_get(plugin, "format")); bind_col(st, 3, prow_get(plugin, "uri"));
+    if ((s = sqlite3_step(st)) == SQLITE_ROW) { *pid = sqlite3_column_int64(st, 0); *had = 1; }
+    else if (s != SQLITE_DONE) { s = fail(err, S_SCHEMA_REFUSED, "record: %s", sqlite3_errmsg(h)); sqlite3_finalize(st); return s; }
+    sqlite3_finalize(st);
+    if (!*had && (s = insert_cols(h, "plugin", plugin->c, plugin->nc, pid, err)) != S_OK)
+        return s;
+    OMXC_POST(*pid > 0 && IN_WRITE_TXN(h));
+    return S_OK;
+}
+
+/** The record row and its tree (the Python's _insert_record): the record's leaves, then set_id, host_class, offer,
+ * name and plugin_id (the Python's cols.update order), then every row under it.
+ * PRE: h in a write transaction; rec the record's rows; pid > 0; host_class, offer, name and rid given; has_set 0 (a
+ * layer's record: set_id NULL) or 1 (a base's: set_id the set's id > 0).
+ * POST: S_OK, *rid > 0 the record's id and h still in the transaction; or a refusal. */
+static int insert_record(sqlite3 *h, const prow *rec, sqlite3_int64 pid, int has_set, sqlite3_int64 set_id,
+                         const char *host_class, const char *offer, const char *name, sqlite3_int64 *rid, pqdb_error *err)
+{
+    plinks top = { { 1, 0, 0, 0 }, { 0, 0, 0, 0 } };
+    pcol *rc;
+    int nrc, s;
+    OMXC_PRE(IN_WRITE_TXN(h) && rec && pid > 0 && host_class && offer && name && rid && (has_set == 0 || set_id > 0));
+    nrc = rec->nc;
+    if (!(rc = malloc(((size_t)nrc + 5) * sizeof *rc)))
+        return fail(err, S_UNREADABLE, "out of memory");
+    memcpy(rc, rec->c, (size_t)nrc * sizeof *rc);
+    rc[nrc++] = has_set ? (pcol){ "set_id", 1, set_id, 0, NULL, 0 } : (pcol){ "set_id", 0, 0, 0, NULL, 0 };
+    rc[nrc++] = (pcol){ "host_class", 3, 0, 0, host_class, strlen(host_class) };
+    rc[nrc++] = (pcol){ "offer", 3, 0, 0, offer, strlen(offer) };
+    rc[nrc++] = (pcol){ "name", 3, 0, 0, name, strlen(name) };
+    rc[nrc++] = (pcol){ "plugin_id", 1, pid, 0, NULL, 0 };
+    s = insert_cols(h, "record", rc, nrc, rid, err);
+    free(rc);
+    if (s != S_OK)
+        return s;
+    top.v[0] = *rid;
+    for (int i = 0; i < rec->nk; i++)
+        if ((s = insert_tree(h, rec->k[i], &top, err)) != S_OK)
+            return s;
+    OMXC_POST(*rid > 0 && IN_WRITE_TXN(h));
+    return S_OK;
+}
+
 typedef struct { const wdomains *ds; prow *rec, *plugin; const char *offer, *host_class, *name; } put_job;
 
 /** The rows of a record with figures (the Python's _write).
@@ -3088,18 +3147,14 @@ typedef struct { const wdomains *ds; prow *rec, *plugin; const char *offer, *hos
 static int put_write(sqlite3 *h, const char *path, void *ctx, pqdb_error *err)
 {
     const put_job *j = ctx;
-    const pcol *fmt, *uri, *sha;
+    const pcol *fmt, *uri;
     sqlite3_stmt *st = NULL;
     sqlite3_int64 pid = 0, rid = 0;
-    plinks top = { { 1, 0, 0, 0 }, { 0, 0, 0, 0 } };
     int s, have = 0;
-    pcol *rc = NULL;
-    int nrc;
     OMXC_PRE(IN_WRITE_TXN(h) && j && j->rec && j->plugin && j->offer && j->host_class && j->name &&
              prow_get(j->plugin, "format") && prow_get(j->plugin, "uri") && prow_get(j->plugin, "sha256"));
     fmt = prow_get(j->plugin, "format");
     uri = prow_get(j->plugin, "uri");
-    sha = prow_get(j->plugin, "sha256");
     if ((s = write_words(h, path, j->ds, err)) != S_OK)
         return s;
     if (sqlite3_prepare_v2(h, "DELETE FROM no_figures WHERE format = ? AND uri = ?", -1, &st, NULL) != SQLITE_OK)
@@ -3107,17 +3162,10 @@ static int put_write(sqlite3 *h, const char *path, void *ctx, pqdb_error *err)
     bind_col(st, 1, fmt); bind_col(st, 2, uri);
     if (sqlite3_step(st) != SQLITE_DONE) goto refused;
     sqlite3_finalize(st);
-    if (sqlite3_prepare_v2(h, "SELECT plugin_id FROM plugin WHERE sha256 = ? AND format = ? AND uri = ?", -1, &st, NULL) != SQLITE_OK)
-        goto refused;
-    bind_col(st, 1, sha); bind_col(st, 2, fmt); bind_col(st, 3, uri);
-    if ((s = sqlite3_step(st)) == SQLITE_ROW) { pid = sqlite3_column_int64(st, 0); have = 1; }
-    else if (s != SQLITE_DONE) goto refused;
-    sqlite3_finalize(st);
     st = NULL;
-    if (!have) {
-        if ((s = insert_cols(h, "plugin", j->plugin->c, j->plugin->nc, &pid, err)) != S_OK)
-            return s;
-    } else {
+    if ((s = plugin_of(h, j->plugin, &pid, &have, err)) != S_OK)
+        return s;
+    if (have) {
         if (sqlite3_prepare_v2(h, "DELETE FROM record WHERE plugin_id = ? AND offer = ? AND host_class = ?", -1, &st, NULL) != SQLITE_OK)
             goto refused;
         sqlite3_bind_int64(st, 1, pid);
@@ -3127,24 +3175,8 @@ static int put_write(sqlite3 *h, const char *path, void *ctx, pqdb_error *err)
         sqlite3_finalize(st);
         st = NULL;
     }
-    /* the record row: its leaves, then set_id, host_class, offer, name and plugin_id (the Python's cols.update order) */
-    nrc = j->rec->nc;
-    if (!(rc = malloc(((size_t)nrc + 5) * sizeof *rc)))
-        return fail(err, S_UNREADABLE, "out of memory");
-    memcpy(rc, j->rec->c, (size_t)nrc * sizeof *rc);
-    rc[nrc++] = (pcol){ "set_id", 0, 0, 0, NULL, 0 };
-    rc[nrc++] = (pcol){ "host_class", 3, 0, 0, j->host_class, strlen(j->host_class) };
-    rc[nrc++] = (pcol){ "offer", 3, 0, 0, j->offer, strlen(j->offer) };
-    rc[nrc++] = (pcol){ "name", 3, 0, 0, j->name, strlen(j->name) };
-    rc[nrc++] = (pcol){ "plugin_id", 1, pid, 0, NULL, 0 };
-    s = insert_cols(h, "record", rc, nrc, &rid, err);
-    free(rc);
-    if (s != S_OK)
+    if ((s = insert_record(h, j->rec, pid, 0, 0, j->host_class, j->offer, j->name, &rid, err)) != S_OK)
         return s;
-    top.v[0] = rid;
-    for (int i = 0; i < j->rec->nk; i++)
-        if ((s = insert_tree(h, j->rec->k[i], &top, err)) != S_OK)
-            return s;
     if (sqlite3_prepare_v2(h, "INSERT INTO claim (record_id, plugin_id, offer, host_class, rate, quantum) VALUES (?, ?, ?, ?, ?, ?)",
                            -1, &st, NULL) != SQLITE_OK)
         goto refused;
@@ -3170,12 +3202,45 @@ refused:
     return s;
 }
 
+/** A record's JSON to its rows, refusing by name (the Python's parse_record: section 3.5, the words and fields, and 3.7,
+ * the binary).
+ * PRE: e given, its domains open and its sets allocated; record given when len > 0; doc, rec and plugin given.
+ * POST: S_OK, *doc the parsed record (pinned) and *rec, *plugin its record and plugin rows (the plugin's sha256, format
+ * and uri set); or a refusal. Either way the caller frees *doc, *rec and *plugin (NULL when not made). */
+static int parse_record(pemit *e, const char *record, size_t len, pj **doc, prow **rec, prow **plugin)
+{
+    char why[160];
+    int st;
+    OMXC_PRE(e && e->ds && e->sets && (record || len == 0) && doc && rec && plugin);
+    *doc = NULL; *rec = NULL; *plugin = NULL;
+    if (pj_parse(record, record ? len : 0, doc, why, sizeof why) != 0)
+        return fail(e->err, S_FILE_UNREADABLE, "the record: %s", why);
+    if ((*doc)->t != PJ_OBJ) return prefuse(e->err, S_FIELD_TYPE, "", "expected an object");
+    if (as_pinned(*doc) != 0) return fail(e->err, S_UNREADABLE, "out of memory");
+    if (!(*rec = prow_new("record")) || !(*plugin = prow_new("plugin"))) return fail(e->err, S_UNREADABLE, "out of memory");
+    {
+        pscope top = { { *rec, *plugin }, 2, *rec };
+        if ((st = p_obj(e, &PQ_RECORD[0], *doc, &top, "")) != S_OK)
+            return st;
+    }
+    if (strcmp(pj_get(*doc, "schema")->s, RECORD_SCHEMA) != 0)
+        return prefuse(e->err, S_FIELD_UNMAPPED, "schema", "expected " RECORD_SCHEMA);
+    /* section 6.2: a CLAP record holds the host extensions the run offered; an LV2 record none */
+    if (strcmp(prow_get(*plugin, "format")->s, "clap") != 0 && prow_get(*rec, "host_extensions"))
+        return prefuse(e->err, S_FIELD_UNMAPPED, "hostExtensions", "no column holds this field of a %s record",
+                       prow_get(*plugin, "format")->s);
+    if ((st = check_binary(e->err, pj_get(*doc, "binary"))) != S_OK)
+        return st;
+    OMXC_POST(*doc && *rec && *plugin && prow_get(*plugin, "sha256") && prow_get(*plugin, "format") && prow_get(*plugin, "uri"));
+    return S_OK;
+}
+
 /* Pre/Post: pqdb.h (PRE and POST there). The order of the checks is the Python put's, so a record both refuse is refused
  * under one name. */
 int pqdb_put(pqdb_scope scope, const pqdb_place *place, const char *offer, const char *host_class, const char *record,
              size_t len, pqdb_error *err)
 {
-    char file[4096], desc[1024], why[160], suffix[128];
+    char file[4096], desc[1024], suffix[128];
     wdomains ds = { .n = 0 };
     pemit e = { &ds, err, NULL, { 0 } };
     prow *rec = NULL, *plugin = NULL;
@@ -3195,28 +3260,7 @@ int pqdb_put(pqdb_scope scope, const pqdb_place *place, const char *offer, const
         if ((st = word_ok(&e, c, words[k], &ok, desc, sizeof desc)) != S_OK) goto out;
         if (!ok) { st = prefuse(err, S_WORD_UNKNOWN, names[k], "'%s' is no word of %s", words[k], desc); goto out; }
     }
-    if (pj_parse(record, record ? len : 0, &doc, why, sizeof why) != 0) {
-        st = fail(err, S_FILE_UNREADABLE, "the record: %s", why);
-        goto out;
-    }
-    if (doc->t != PJ_OBJ) { st = prefuse(err, S_FIELD_TYPE, "", "expected an object"); goto out; }
-    if (as_pinned(doc) != 0) { st = fail(err, S_UNREADABLE, "out of memory"); goto out; }
-    if (!(rec = prow_new("record")) || !(plugin = prow_new("plugin"))) { st = fail(err, S_UNREADABLE, "out of memory"); goto out; }
-    {
-        pscope top = { { rec, plugin }, 2, rec };
-        if ((st = p_obj(&e, &PQ_RECORD[0], doc, &top, "")) != S_OK)
-            goto out;
-    }
-    if (strcmp(pj_get(doc, "schema")->s, RECORD_SCHEMA) != 0) {
-        st = prefuse(err, S_FIELD_UNMAPPED, "schema", "expected " RECORD_SCHEMA);
-        goto out;
-    }
-    /* section 6.2: a CLAP record holds the host extensions the run offered; an LV2 record none */
-    if (strcmp(prow_get(plugin, "format")->s, "clap") != 0 && prow_get(rec, "host_extensions")) {
-        st = prefuse(err, S_FIELD_UNMAPPED, "hostExtensions", "no column holds this field of a %s record", prow_get(plugin, "format")->s);
-        goto out;
-    }
-    if ((st = check_binary(err, pj_get(doc, "binary"))) != S_OK)
+    if ((st = parse_record(&e, record, len, &doc, &rec, &plugin)) != S_OK)
         goto out;
     {
         const pcol *pf = prow_get(rec, "probe_file");
@@ -3238,5 +3282,127 @@ out:
     free(e.sets);
     wdomains_close(&ds);
     OMXC_POST(PQDB_STATUS(st) && ds.n == 0);
+    return st;
+}
+
+/** The refusal of a record of a set named by its file: err->message `<label>: <why>`, the `record: ` the record's own
+ * refusals start with taken off.
+ * PRE: label given.
+ * POST: st, and err (when given) a message that starts with label (truncated to the message's size). */
+static int relabel(pqdb_error *err, int st, const char *label)
+{
+    char was[sizeof err->message];
+    OMXC_PRE(label != NULL);
+    if (err) {
+        const char *why = err->message;
+        snprintf(was, sizeof was, "%s", strncmp(why, "record: ", 8) == 0 ? why + 8 : why);
+        snprintf(err->message, sizeof err->message, "%s: %s", label, was);
+    }
+    OMXC_POST(!err || err->message[0] != 0);
+    return st;
+}
+
+/** Open a base being built to write its records.
+ * PRE: path given; out given.
+ * POST: S_OK and *out the base opened read-write in autocommit with foreign keys on: store_info says a base
+ * (user_layer 0) and its user_version is 0 (the builder sets it last) or PQDB_SCHEMA_VERSION; or a refusal
+ * (qualification-db.not-a-store, qualification-db.not-a-base) and *out NULL. */
+static int base_open(const char *path, sqlite3 **out, pqdb_error *err)
+{
+    sqlite3 *h = NULL;
+    int v = -1, got = 0, layer = -1, st;
+    OMXC_PRE(path && out);
+    *out = NULL;
+    if (sqlite3_open_v2(path, &h, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
+        st = fail(err, S_NOT_A_STORE, "%s: %s", path, h ? sqlite3_errmsg(h) : "out of memory");
+        sqlite3_close(h);
+        return st;
+    }
+    sqlite3_extended_result_codes(h, 1);
+    sqlite3_busy_timeout(h, BUSY_MS);
+    if (one_int(h, "PRAGMA user_version", &v, &got) != SQLITE_OK) {
+        st = fail(err, S_NOT_A_STORE, "%s: %s", path, sqlite3_errmsg(h));
+        sqlite3_close(h);
+        return st;
+    }
+    if (v != 0 && v != PQDB_SCHEMA_VERSION) {
+        sqlite3_close(h);
+        return fail(err, S_NOT_A_BASE, "%s: user_version %d: no base being built at %d", path, v, PQDB_SCHEMA_VERSION);
+    }
+    if (one_int(h, "SELECT user_layer FROM store_info", &layer, &got) != SQLITE_OK || !got || layer != 0) {
+        sqlite3_close(h);
+        return fail(err, S_NOT_A_BASE, "%s: store_info does not say a base", path);
+    }
+    if ((st = exec_sql(h, "PRAGMA foreign_keys = ON", path, "foreign keys", err)) != S_OK) {
+        sqlite3_close(h);
+        return st;
+    }
+    *out = h;
+    OMXC_POST(*out && sqlite3_get_autocommit(*out) && (v == 0 || v == PQDB_SCHEMA_VERSION) && layer == 0);
+    return S_OK;
+}
+
+/* Pre/Post: pqdb.h (PRE and POST there). Each record is checked as pqdb_put checks it, then its offer (the file name's),
+ * in the order records-db.py checked them before it wrote through the command. */
+int pqdb_put_base(const char *base, const char *set_class, const char *set_name, const char *contract_dir, int n,
+                  const char *const *records, const char *const *names, const char *const *offers, int *refused_at,
+                  pqdb_error *err)
+{
+    wdomains ds = { .n = 0 };
+    pemit e = { &ds, err, NULL, { 0 } };
+    sqlite3 *h = NULL;
+    sqlite3_stmt *q = NULL;
+    sqlite3_int64 sid = 0;
+    char label[1024], desc[1024];
+    int st, at = -1, wc = word_col("record", "offer");
+    OMXC_PRE(base && set_class && set_name && n >= 0 && (n == 0 || (records && names && offers)));
+    if ((st = wdomains_open(contract_dir, &ds, err)) != S_OK)
+        goto out;
+    if (!(e.sets = calloc(NWORDCOLS, sizeof *e.sets))) { st = fail(err, S_UNREADABLE, "out of memory"); goto out; }
+    if ((st = base_open(base, &h, err)) != S_OK)
+        goto out;
+    if (sqlite3_prepare_v2(h, "SELECT set_id FROM record_set WHERE host_class = ? AND name = ?", -1, &q, NULL) != SQLITE_OK) {
+        st = fail(err, S_NOT_A_BASE, "%s: %s", base, sqlite3_errmsg(h));
+        goto out;
+    }
+    sqlite3_bind_text(q, 1, set_class, -1, SQLITE_STATIC);
+    sqlite3_bind_text(q, 2, set_name, -1, SQLITE_STATIC);
+    if (sqlite3_step(q) == SQLITE_ROW) sid = sqlite3_column_int64(q, 0);
+    sqlite3_finalize(q);
+    if (sid <= 0) { st = fail(err, S_SET_ABSENT, "%s: the base holds no set %s/%s", base, set_class, set_name); goto out; }
+    if ((st = exec_sql(h, "BEGIN IMMEDIATE", base, "begin", err)) != S_OK)
+        goto out;
+    for (int i = 0; i < n && st == S_OK; i++) {
+        pj *doc = NULL;
+        prow *rec = NULL, *plugin = NULL;
+        sqlite3_int64 pid = 0, rid = 0;
+        int had, ok;
+        snprintf(label, sizeof label, "%s/%s/%s.%s.qualification.json", set_class, set_name, names[i] ? names[i] : "",
+                 offers[i] ? offers[i] : "");
+        if (!records[i] || !names[i] || !offers[i] || !*names[i] || !*offers[i])
+            st = prefuse(err, S_FILE_NAME, "(file name)", "the name is <name>.<offer>.qualification.json");
+        else if ((st = parse_record(&e, records[i], strlen(records[i]), &doc, &rec, &plugin)) == S_OK &&
+                 (st = word_ok(&e, wc, offers[i], &ok, desc, sizeof desc)) == S_OK && !ok)
+            st = prefuse(err, S_WORD_UNKNOWN, "(file name)", "'%s' is no word of %s", offers[i], desc);
+        if (st == S_OK && (st = plugin_of(h, plugin, &pid, &had, err)) == S_OK)
+            st = insert_record(h, rec, pid, 1, sid, set_class, offers[i], names[i], &rid, err);
+        if (st != S_OK) {
+            relabel(err, st, label);
+            at = i;
+        }
+        prow_free(rec);
+        prow_free(plugin);
+        pj_free(doc);
+    }
+    if (st == S_OK && (st = exec_sql(h, "COMMIT", base, "commit", err)) != S_OK)
+        st = fail(err, S_SCHEMA_REFUSED, "%s: %s", base, sqlite3_errmsg(h));
+    if (st != S_OK)
+        sqlite3_exec(h, "ROLLBACK", NULL, NULL, NULL);
+out:
+    if (h) sqlite3_close(h);
+    free(e.sets);
+    wdomains_close(&ds);
+    if (refused_at) *refused_at = at;
+    OMXC_POST(PQDB_STATUS(st) && ds.n == 0 && (st != S_OK || at == -1));
     return st;
 }

@@ -127,7 +127,7 @@ jobs:
       # packaging/plugin-qualification-records.spec); the reader's rehash of a user layer from 3 to 4 digests files with
       # plugin-db's <plugin-db/pin.h> (plugin-db-devel) over libcrypto (openssl-devel), as the spec's BuildRequires say
       - name: Install the contract loader, the owners' domains and pin.h
-        run: dnf install -y --setopt=install_weak_deps=False libomx-domain-devel plugin-hostd-contract plugin-hostd-protocol-contract plugin-db-contract omx-clap-contract plugin-db-devel openssl-devel
+        run: dnf install -y --setopt=install_weak_deps=False libomx-domain-devel omx-contract-devel plugin-hostd-contract plugin-hostd-protocol-contract plugin-db-contract omx-clap-contract plugin-db-devel openssl-devel
       - uses: actions/checkout@v4
       # an ordinary run builds against the channel: refuse an omx package from the staging channel
       - name: Every omx package comes from the channel
@@ -183,17 +183,40 @@ jobs:
 
   # The base database (tools/records-db.py) over every record of records/: the round trip, the counts, the refusals. The
   # words are the owners' own, read from the same branch of theirs (tools/sibling_contract.py, as for the layer writer); the hosting
-  # words are omx-clap-core's contract.d/hosting, from its clone siblings/omx-clap-core.
+  # words are omx-clap-core's contract.d/hosting, from its clone siblings/omx-clap-core. The records go in through the
+  # command (plugin-qualification-db put --base), so the job builds it in a release cell, as the reader job does.
   records-db:
-    name: the base database round-trips records/
-    runs-on: ubuntu-latest
+    name: the base database round-trips records/ (${{ matrix.cell.image }}, ${{ matrix.cell.arch }})
+    needs: cells
+    runs-on: ${{ github.event.repository.private && 'arc-freemixer' || github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.OMX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        cell: ${{ fromJSON(needs.cells.outputs.rpm) }}
+    container:
+      image: ${{ matrix.cell.image }}
     env:
       PDQ_SIBLINGS: ${{ github.workspace }}/siblings
       # the owners' words of the branch this change lands on: a pull request into devel reads the siblings' devel, and so
       # does a dispatch off main (its lane branch is no sibling's); a push to main reads main
       PDQ_REF: origin/${{ github.base_ref || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'devel') || github.ref_name }}
+      # the records go in through the C writer (plugin-qualification-db put --base), built below
+      PDQ_COMMAND: build/plugin-qualification-db
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: Install the build tools
+        run: dnf install -y --setopt=install_weak_deps=False git dnf5-plugins gcc make python3 python3-jsonschema pkgconf-pkg-config sqlite-devel
+      - name: Add the OpenMixer repository
+        uses: Open-Mixer/.github/.github/actions/add-openmixer@openmixer-v1
+        with:
+          devel-channel: ${{ ((startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && vars.OMX_DEVEL_CHANNEL || '' }}
+          devel-base: ${{ ((startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && vars.OMX_DEVEL_BASE || '' }}
+          staging: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
+      - name: Install the contract loader and pin.h the command builds with
+        run: dnf install -y --setopt=install_weak_deps=False libomx-domain-devel omx-contract-devel plugin-db-devel openssl-devel
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with: {repository: Open-Mixer/plugin-hostd, path: siblings/plugin-hostd, fetch-depth: 0}
@@ -203,9 +226,11 @@ jobs:
         with: {repository: Open-Mixer/plugin-db, path: siblings/plugin-db, fetch-depth: 0}
       - uses: actions/checkout@v4
         with: {repository: Open-Mixer/omx-clap-core, path: siblings/omx-clap-core, fetch-depth: 0}
-      - run: sudo apt-get install -y --no-install-recommends python3-jsonschema
-      # every test reads the siblings' words: a skip means a sibling was not found where tools/sibling_contract.py
-      # reads it (siblings/<repository>), and a run that skips is red
+      - name: The sibling clones are git directories this job may read
+        run: git config --global --add safe.directory '*'
+      - run: make cmd
+      # every test reads the siblings' words and builds through the command: a skip means a sibling was not found where
+      # tools/sibling_contract.py reads it (siblings/<repository>) or the command was not built, and a run that skips is red
       - run: |
           set -o pipefail
           python3 -m unittest tools/test_records_db.py 2>&1 | tee unittest.log
